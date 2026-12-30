@@ -1,0 +1,446 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs for `compute_checksum`,
+/// `validate_fix_frame`, `validate_fix_frame_prefix`, `next_frame_len`, `find_field_span`,
+/// `validate_fix_message`, `FixView`, `FixDecimal.parse_bytes`, and `UtcTimestamp.parse_bytes`,
+/// plus `std.Tape` property and trap-free fuzz tests.
+namespace fix_protocol
+
+// --- Zero-Allocation `@budget(max_heap_allocs: 0)` Proofs ---
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_paths_happy(
+    frame_plain: [u8],
+    frame_raw: [u8],
+    stream_two: [u8],
+    partial_prefix: [u8],
+) -> bool fails { FixError } {
+    // 1. CheckSum calculation (0 heap allocs)
+    let cs1: u8 = compute_checksum(frame_plain[0u64..frame_plain.len() - TRAILER_LEN])
+    let cs2: u8 = compute_checksum(frame_raw[0u64..frame_raw.len() - TRAILER_LEN])
+
+    // 2. Single-frame & prefix validation (0 heap allocs)
+    let m1: FrameMeta = validate_fix_frame(frame_plain)?
+    let m2: FrameMeta = validate_fix_frame(frame_raw)?
+    let m3: FrameMeta = validate_fix_frame_prefix(stream_two)?
+
+    // 3. Stream framer `next_frame_len` (0 heap allocs)
+    let s1: FrameScan = next_frame_len(stream_two)
+    let s2: FrameScan = next_frame_len(stream_two[m1.total_len..stream_two.len()])
+    let s3: FrameScan = next_frame_len(partial_prefix)
+
+    // 4. Zero-copy field lookup & full field validation respecting RawData SOH boundaries (0 heap allocs)
+    let sp_sym: Option<FieldSpan> = find_field_span(frame_plain, TAG_SYMBOL)?
+    let sp_after: Option<FieldSpan> = find_field_span(frame_raw, TAG_TEXT)?
+    let sp_spoof: Option<FieldSpan> = find_field_span(frame_raw, 999u32)?
+    let m_full: FrameMeta = validate_fix_message(frame_raw)?
+
+    // 5. Zero-copy FixView full iteration (0 heap allocs)
+    let view: FixView = FixView.parse(frame_raw)?
+    let count: u64 = 0u64
+    while true {
+        match view.next_field()? {
+            .Some(_) => count += 1u64,
+            .None => break,
+        }
+    }
+
+    // 6. Zero-alloc decimal & timestamp parsing
+    let dec: FixDecimal = FixDecimal.parse_bytes("123.4500")?
+    let ts: UtcTimestamp = UtcTimestamp.parse_bytes("20261230-14:30:05.123456")?
+
+    m1.checksum == cs1
+        && m2.checksum == cs2
+        && m3.total_len == m1.total_len
+        && s1 == .Complete(m1.total_len)
+        && s2 == .Complete(m2.total_len)
+        && s3 == .Incomplete
+        && sp_sym.is_some()
+        && sp_after.is_some()
+        && sp_spoof.is_none()
+        && m_full.total_len == frame_raw.len()
+        && count == 8u64
+        && dec.mantissa == 1234500i64
+        && ts.year == 2026u16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_paths_errors(bad_cs: [u8], bad_order: [u8], empty_val: [u8]) -> bool {
+    let e1: Result<FrameMeta, FixError> = try validate_fix_frame(bad_cs)
+    let e2: Result<FrameMeta, FixError> = try validate_fix_frame(bad_order)
+    let e3: FrameScan = next_frame_len(bad_order)
+    let e4: Result<Option<FieldSpan>, FixError> = try find_field_span(empty_val, TAG_SYMBOL)
+    let e5: Result<FixDecimal, FixError> = try FixDecimal.parse_bytes("1e9")
+    let e6: Result<UtcTimestamp, FixError> = try UtcTimestamp.parse_bytes("20230229-12:00:00")
+
+    e1 is .Err(.ChecksumMismatch { .. })
+        && e2 is .Err(.MissingBeginString { .. })
+        && e3 is .Invalid(.MissingBeginString { .. })
+        && e4 is .Err(.EmptyValue { .. })
+        && e5 is .Err(.InvalidDecimal { .. })
+        && e6 is .Err(.InvalidTimestamp { .. })
+}
+
+test "budget: compute_checksum, validate_fix_frame, next_frame_len, find_field_span, FixView, FixDecimal, UtcTimestamp run with 0 heap allocs" {
+    let frame_plain: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_SENDER_COMP_ID, "BUYER")
+        .set_str(TAG_TARGET_COMP_ID, "VENUE")
+        .set_u64(TAG_MSG_SEQ_NUM, 7u64)
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_decimal(TAG_PRICE, FixDecimal.parse("189.4500")?)
+        .build()?
+
+    // RawData payload containing embedded SOH + spoofed tag `999=NO`
+    let raw_bin: [u8; 9] = [1u8, 57u8, 57u8, 57u8, 61u8, 78u8, 79u8, 1u8, 255u8]
+    let frame_raw: Vec<u8> = FixBuilder.new("FIX.4.4", "A")
+        .set_str(TAG_SENDER_COMP_ID, "CLI")
+        .set_raw_data(TAG_RAW_DATA_LENGTH, TAG_RAW_DATA, raw_bin)
+        .set_str(TAG_TEXT, "OK")
+        .build()?
+
+    let stream_two: std.bytes.Bytes = std.bytes.Bytes.with_capacity(frame_plain.len() + frame_raw.len())
+    stream_two.push_bytes(frame_plain.view_of())
+    stream_two.push_bytes(frame_raw.view_of())
+
+    let partial_prefix: [u8] = frame_plain.view_of()[0u64..frame_plain.len() / 2u64]
+
+    assert zero_alloc_hot_paths_happy(
+        frame_plain.view_of(),
+        frame_raw.view_of(),
+        stream_two.view_of(),
+        partial_prefix,
+    )?
+
+    // Prepare error fixtures outside the zero-alloc wrapper
+    let bad_cs: Vec<u8> = frame_plain.clone()
+    let idx: u64 = bad_cs.len() - 2u64
+    bad_cs[idx] = if bad_cs[idx] == 48u8 { 49u8 } else { 48u8 }
+    let bad_order: Vec<u8> = pretty_to_wire("9=5|8=FIX.4.4|35=0|10=000|")
+    let empty_body: Vec<u8> = pretty_to_wire("35=0|49=|")
+    let empty_out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    empty_out.push_str("8=FIX.4.4")
+    empty_out.push_byte(SOH)
+    empty_out.push_str("9=")
+    empty_out.push_u64(empty_body.len())
+    empty_out.push_byte(SOH)
+    empty_out.push_bytes(empty_body.view_of())
+    let cs_e: u8 = compute_checksum(empty_out.view_of())
+    let ce: u64 = cs_e.to_u64()
+    empty_out.push_str("10=")
+    empty_out.push_byte((48u64 + (ce / 100u64)).to_u8())
+    empty_out.push_byte((48u64 + ((ce / 10u64) % 10u64)).to_u8())
+    empty_out.push_byte((48u64 + (ce % 10u64)).to_u8())
+    empty_out.push_byte(SOH)
+
+    assert zero_alloc_hot_paths_errors(bad_cs.view_of(), bad_order.view_of(), empty_out.view_of())
+}
+
+// --- `std.Tape` Generators ---
+
+priv fn draw_ascii_token(mut t: std.Tape, alpha: [u8], min_len: u64, max_extra: u64) -> str {
+    let n: u64 = min_len + t.pick(max_extra + 1u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for _ in 0u64..n {
+        out.push_byte(alpha[t.pick(alpha.len())])
+    }
+    out.to_str() ?? "X"
+}
+
+priv fn draw_raw_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let n: u64 = t.pick(max_len + 1u64)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for _ in 0u64..n {
+        // Deliberately bias toward SOH (0x01), '=', '1', '0', NUL, and high bytes!
+        let mode: u64 = t.pick(8u64)
+        let b: u8 = if mode == 0u64 {
+            SOH
+        } else if mode == 1u64 {
+            61u8 // '='
+        } else if mode == 2u64 {
+            0u8
+        } else {
+            t.pick(256u64).to_u8()
+        }
+        out.push(b)
+    }
+    out
+}
+
+priv fn draw_begin_string(mut t: std.Tape) -> str {
+    match t.pick(4u64) {
+        0u64 => "FIX.4.2",
+        1u64 => "FIX.4.4",
+        2u64 => "FIX.5.0SP2",
+        _ => "FIXT.1.1",
+    }
+}
+
+priv fn draw_msg_type(mut t: std.Tape) -> str {
+    match t.pick(8u64) {
+        0u64 => "0",
+        1u64 => "A",
+        2u64 => "D",
+        3u64 => "8",
+        4u64 => "F",
+        5u64 => "W",
+        6u64 => "X",
+        _ => "AE",
+    }
+}
+
+priv fn draw_decimal(mut t: std.Tape) -> FixDecimal {
+    let scale: u8 = t.pick(9u64).to_u8()
+    let mag: i64 = t.pick(1_000_000_000u64).to_i64()
+    let neg: bool = t.pick(2u64) == 1u64 && mag != 0i64
+    let mantissa: i64 = if neg { 0i64 - mag } else { mag }
+    FixDecimal { mantissa, scale }
+}
+
+priv fn draw_timestamp(mut t: std.Tape) -> UtcTimestamp {
+    let year: u16 = (1970u64 + t.pick(130u64)).to_u16()
+    let month: u8 = (1u64 + t.pick(12u64)).to_u8()
+    let max_d: u8 = days_in_month(year, month)
+    let day: u8 = (1u64 + t.pick(max_d.to_u64())).to_u8()
+    let hour: u8 = t.pick(24u64).to_u8()
+    let minute: u8 = t.pick(60u64).to_u8()
+    let second: u8 = t.pick(61u64).to_u8()
+    let prec_pick: u64 = t.pick(4u64)
+    if prec_pick == 0u64 {
+        UtcTimestamp { year, month, day, hour, minute, second, nanos: 0u32, frac_digits: 0u8 }
+    } else if prec_pick == 1u64 {
+        let ms: u32 = t.pick(1000u64).to_u32()
+        UtcTimestamp { year, month, day, hour, minute, second, nanos: ms * 1_000_000u32, frac_digits: 3u8 }
+    } else if prec_pick == 2u64 {
+        let us: u32 = t.pick(1_000_000u64).to_u32()
+        UtcTimestamp { year, month, day, hour, minute, second, nanos: us * 1_000u32, frac_digits: 6u8 }
+    } else {
+        let ns: u32 = t.pick(1_000_000_000u64).to_u32()
+        UtcTimestamp { year, month, day, hour, minute, second, nanos: ns, frac_digits: 9u8 }
+    }
+}
+
+// --- Property & Fuzz Tests ---
+
+test "property: FixBuilder -> validate_fix_frame -> parse_fix lossless roundtrip with arbitrary RawData (embedded SOH)" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val_alpha: [u8] = "abcXYZ0123456789-_.:/ "
+
+    for _ in 0u64..24u64 {
+        let bs: str = draw_begin_string(mut t)
+        let mt: str = draw_msg_type(mut t)
+        let sender: str = draw_ascii_token(mut t, val_alpha, 1u64, 10u64)
+        let seq: u64 = 1u64 + t.pick(100_000u64)
+        let px: FixDecimal = draw_decimal(mut t)
+        let ts: UtcTimestamp = draw_timestamp(mut t)
+        let flag: bool = t.pick(2u64) == 1u64
+        let raw_payload: Vec<u8> = draw_raw_bytes(mut t, 32u64)
+        let tail_text: str = draw_ascii_token(mut t, val_alpha, 1u64, 12u64)
+
+        let wire: Vec<u8> = FixBuilder.new(bs, mt)
+            .set_str(TAG_SENDER_COMP_ID, sender)
+            .set_u64(TAG_MSG_SEQ_NUM, seq)
+            .set_decimal(TAG_PRICE, px)
+            .set_utc_timestamp(TAG_SENDING_TIME, ts)
+            .set_bool(TAG_POSS_DUP_FLAG, flag)
+            .set_raw_data(TAG_RAW_DATA_LENGTH, TAG_RAW_DATA, raw_payload.view_of())
+            .set_str(TAG_TEXT, tail_text)
+            .build()?
+
+        let meta: FrameMeta = validate_fix_frame(wire.view_of())?
+        assert meta.total_len == wire.len()
+        assert std.bytes.eq(meta.begin_string_span.slice(wire.view_of()), bs)
+        assert std.bytes.eq(meta.msg_type_span.slice(wire.view_of()), mt)
+        assert validate_fix_message(wire.view_of())? == meta
+
+        let msg: FixMessage = parse_fix(wire.view_of())?
+        assert msg.begin_string == bs
+        assert msg.msg_type == mt
+        assert msg.get_str(TAG_SENDER_COMP_ID)? == .Some(sender)
+        assert msg.get_u64(TAG_MSG_SEQ_NUM)? == .Some(seq)
+        let got_px: FixDecimal = msg.get_decimal_scaled(TAG_PRICE)? ?? FixDecimal.zero()
+        assert got_px.same_repr(px)
+        assert msg.get_utc_timestamp(TAG_SENDING_TIME)? == .Some(ts)
+        assert msg.get_bool(TAG_POSS_DUP_FLAG)? == .Some(flag)
+        assert msg.get_bytes_cloned(TAG_RAW_DATA) == .Some(raw_payload)
+        assert msg.get_str(TAG_TEXT)? == .Some(tail_text.clone())
+
+        // find_field_span MUST locate TAG_TEXT past arbitrary RawData bytes containing SOH!
+        let sp: FieldSpan = find_field_span(wire.view_of(), TAG_TEXT)? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+        assert std.bytes.eq(sp.value_slice(wire.view_of()), tail_text)
+
+        // JSON bridge MUST always produce strict RFC 8259 JSON
+        let j: str = to_json(msg)
+        assert std.json.Value.parse(j)?.is_object()
+    }
+}
+
+test "property: FixDecimal lossless roundtrip + exact algebraic axioms + UtcTimestamp roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..48u64 {
+        let a: FixDecimal = draw_decimal(mut t)
+        let b: FixDecimal = draw_decimal(mut t)
+
+        // Lossless format -> parse roundtrip preserving exact (mantissa, scale)
+        let parsed_a: FixDecimal = FixDecimal.parse(a.format())?
+        assert parsed_a.same_repr(a)
+        assert parsed_a == a
+
+        // Commutativity and exact inverse: (a + b) == (b + a) and (a + b) - b == a
+        let sum_ab: FixDecimal = a.add(b)?
+        let sum_ba: FixDecimal = b.add(a)?
+        assert sum_ab == sum_ba
+        assert sum_ab.sub(b)? == a
+        assert sum_ab.sub(a)? == b
+
+        // Antisymmetry of ordering & scale invariance with trailing zeros
+        let cmp_ab: Ordering = a.cmp_value(b)
+        let cmp_ba: Ordering = b.cmp_value(a)
+        assert cmp_ab == cmp_ba.reverse()
+        if a.scale <= 15u8 {
+            let scaled: FixDecimal = a.rescale(a.scale + 3u8)?
+            assert scaled == a
+            assert std.Hash.hash(scaled) == std.Hash.hash(a)
+        }
+
+        // Exact integer quantity multiplication matches repeated sign & scale
+        let qty: i64 = (t.pick(201u64).to_i64()) - 100i64
+        let prod_q: FixDecimal = a.mul_qty(qty)?
+        let prod_d: FixDecimal = a.mul(FixDecimal.from_i64(qty))?
+        assert prod_q == prod_d
+
+        // UtcTimestamp lossless format -> parse roundtrip
+        let ts: UtcTimestamp = draw_timestamp(mut t)
+        let ts_s: str = ts.format()
+        assert is_valid_utc_timestamp(ts_s)
+        assert UtcTimestamp.parse(ts_s)? == ts
+    }
+}
+
+test "property: TCP stream framing with arbitrary split boundaries (including byte-by-byte)" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let val_alpha: [u8] = "abc0123456789"
+
+    for _ in 0u64..12u64 {
+        let count: u64 = 1u64 + t.pick(4u64)
+        let stream: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+        let expected_types: Vec<str> = Vec.new<str>()
+
+        for idx in 0u64..count {
+            let mt: str = draw_msg_type(mut t)
+            expected_types.push(mt.clone())
+            let raw: Vec<u8> = draw_raw_bytes(mut t, 12u64)
+            let frame: Vec<u8> = FixBuilder.new(draw_begin_string(mut t), mt)
+                .set_u64(TAG_MSG_SEQ_NUM, idx + 1u64)
+                .set_str(TAG_CL_ORD_ID, draw_ascii_token(mut t, val_alpha, 1u64, 6u64))
+                .set_raw_data(TAG_RAW_DATA_LENGTH, TAG_RAW_DATA, raw.view_of())
+                .build()?
+            stream.push_bytes(frame.view_of())
+        }
+
+        // Feed random chunks (1..=11 bytes) into a rolling reassembly buffer
+        let wire: [u8] = stream.view_of()
+        let acc: std.bytes.Bytes = std.bytes.Bytes.with_capacity(wire.len())
+        let decoded: Vec<FixMessage> = Vec.new<FixMessage>()
+        let in_pos: u64 = 0u64
+        let out_pos: u64 = 0u64
+
+        while in_pos < wire.len() {
+            let step: u64 = 1u64 + t.pick(11u64)
+            let next_in: u64 = if in_pos + step > wire.len() { wire.len() } else { in_pos + step }
+            acc.push_bytes(wire[in_pos..next_in])
+            in_pos = next_in
+
+            while out_pos < acc.len() {
+                let tail: [u8] = acc.view_of()[out_pos..acc.len()]
+                match next_frame_len(tail) {
+                    .Complete(flen) => {
+                        let m: FixMessage = parse_fix(tail[0u64..flen])?
+                        decoded.push(move m)
+                        out_pos += flen
+                    },
+                    .Incomplete => break,
+                    .Invalid(_) => assert false,
+                }
+            }
+        }
+
+        assert out_pos == acc.len()
+        assert decoded.len() == expected_types.len()
+        for k in 0u64..expected_types.len() {
+            assert decoded[k].msg_type == expected_types[k]
+        }
+    }
+}
+
+test "property: repeating groups (with nested groups) build -> parse lossless roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let id_alpha: [u8] = "ABCDEF0123456789_"
+
+    for _ in 0u64..16u64 {
+        let p_cnt: u64 = t.pick(4u64)
+        let parties_in: Vec<GroupEntry> = Vec.new<GroupEntry>()
+        for _ in 0u64..p_cnt {
+            let s_cnt: u64 = t.pick(3u64)
+            let entry: GroupEntry = GroupEntry.new()
+                .set_str(TAG_PARTY_ID, draw_ascii_token(mut t, id_alpha, 1u64, 8u64))
+                .set_char(TAG_PARTY_ID_SOURCE, 68u8)
+                .set_u64(TAG_PARTY_ROLE, 1u64 + t.pick(30u64))
+            if s_cnt > 0u64 {
+                let subs: Vec<GroupEntry> = Vec.new<GroupEntry>()
+                for _ in 0u64..s_cnt {
+                    let sub: GroupEntry = GroupEntry.new()
+                        .set_str(TAG_PARTY_SUB_ID, draw_ascii_token(mut t, id_alpha, 1u64, 6u64))
+                        .set_u64(TAG_PARTY_SUB_ID_TYPE, 1u64 + t.pick(10u64))
+                    subs.push(move sub)
+                }
+                entry = entry.add_nested(TAG_NO_PARTY_SUB_IDS, move subs)
+            }
+            parties_in.push(move entry)
+        }
+
+        let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+            .set_str(TAG_CL_ORD_ID, "G-RT")
+            .add_group(group_no_party_ids(), parties_in)
+            .set_str(TAG_SYMBOL, "TSLA")
+            .build()?
+
+        let msg: FixMessage = parse_fix(wire.view_of())?
+        let parsed: Vec<GroupEntry> = parse_group(msg, group_no_party_ids())?
+        assert parsed == parties_in
+        assert msg.get_str(TAG_SYMBOL)? == .Some("TSLA")
+    }
+}
+
+test "fuzz: arbitrary [u8] never traps and maintains cross-function invariants across all entry points" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..80u64 {
+        let raw: Vec<u8> = draw_raw_bytes(mut t, 96u64)
+        let slice: [u8] = raw.view_of()
+
+        let cs_all: u8 = compute_checksum(slice)
+        assert cs_all == compute_checksum_range(slice, 0u64, slice.len())
+
+        let scan: FrameScan = next_frame_len(slice)
+        let v_frame: Result<FrameMeta, FixError> = try validate_fix_frame(slice)
+        if v_frame is .Ok(meta) {
+            assert scan == .Complete(meta.total_len)
+            assert compute_checksum_range(slice, 0u64, meta.body_end) == meta.checksum
+        }
+
+        let _ = try validate_fix_frame_prefix(slice)
+        let _ = try validate_fix_message(slice)
+        let _ = try find_field_span(slice, TAG_SYMBOL)
+        let _ = try parse_fix(slice)
+        let _ = try parse_fix_stream(slice)
+        let _ = try split_frames(slice)
+
+        let pretty: str = wire_to_pretty(slice)
+        assert std.bytes.is_valid_utf8(pretty)
+
+        let dec_res: Result<FixDecimal, FixError> = try FixDecimal.parse_bytes(slice)
+        if dec_res is .Ok(d) {
+            assert FixDecimal.parse(d.format())? == d
+        }
+
+        let ts_res: Result<UtcTimestamp, FixError> = try UtcTimestamp.parse_bytes(slice)
+        assert is_valid_utc_timestamp(slice) == ts_res.is_ok()
+    }
+}

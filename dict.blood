@@ -1,0 +1,1227 @@
+/// Standard FIX TagValue dictionary (FIX 4.2, FIX 4.4, FIX 5.0 SP2, FIXT.1.1),
+/// raw-data length/data tag pairings, exact 64-bit scaled financial decimal (`FixDecimal`),
+/// and strict FIX `UTCTimestamp` (`YYYYMMDD-HH:MM:SS[.sss[uuu[nnn]]]`).
+namespace fix_protocol
+
+// --- Standard FIX Tag Constants ---
+
+// Session, Header & Trailer Tags
+pub const TAG_BEGIN_SEQ_NO: u32 = 7u32
+pub const TAG_BEGIN_STRING: u32 = 8u32
+pub const TAG_BODY_LENGTH: u32 = 9u32
+pub const TAG_CHECKSUM: u32 = 10u32
+pub const TAG_END_SEQ_NO: u32 = 16u32
+pub const TAG_MSG_SEQ_NUM: u32 = 34u32
+pub const TAG_MSG_TYPE: u32 = 35u32
+pub const TAG_NEW_SEQ_NO: u32 = 36u32
+pub const TAG_POSS_DUP_FLAG: u32 = 43u32
+pub const TAG_REF_SEQ_NUM: u32 = 45u32
+pub const TAG_SENDER_COMP_ID: u32 = 49u32
+pub const TAG_SENDER_SUB_ID: u32 = 50u32
+pub const TAG_SENDING_TIME: u32 = 52u32
+pub const TAG_TARGET_COMP_ID: u32 = 56u32
+pub const TAG_TARGET_SUB_ID: u32 = 57u32
+pub const TAG_TEXT: u32 = 58u32
+pub const TAG_POSS_RESEND: u32 = 97u32
+pub const TAG_ENCRYPT_METHOD: u32 = 98u32
+pub const TAG_HEART_BT_INT: u32 = 108u32
+pub const TAG_TEST_REQ_ID: u32 = 112u32
+pub const TAG_ORIG_SENDING_TIME: u32 = 122u32
+pub const TAG_GAP_FILL_FLAG: u32 = 123u32
+pub const TAG_RESET_SEQ_NUM_FLAG: u32 = 141u32
+pub const TAG_MESSAGE_ENCODING: u32 = 347u32
+pub const TAG_REF_TAG_ID: u32 = 371u32
+pub const TAG_REF_MSG_TYPE: u32 = 372u32
+pub const TAG_SESSION_REJECT_REASON: u32 = 373u32
+pub const TAG_BUSINESS_REJECT_REF_ID: u32 = 379u32
+pub const TAG_BUSINESS_REJECT_REASON: u32 = 380u32
+pub const TAG_USERNAME: u32 = 553u32
+pub const TAG_PASSWORD: u32 = 554u32
+pub const TAG_APPL_VER_ID: u32 = 1128u32
+pub const TAG_DEFAULT_APPL_VER_ID: u32 = 1137u32
+
+// Raw Data Length / Payload Pairs
+pub const TAG_SIGNATURE: u32 = 89u32
+pub const TAG_SECURE_DATA_LEN: u32 = 90u32
+pub const TAG_SECURE_DATA: u32 = 91u32
+pub const TAG_SIGNATURE_LENGTH: u32 = 93u32
+pub const TAG_RAW_DATA_LENGTH: u32 = 95u32
+pub const TAG_RAW_DATA: u32 = 96u32
+pub const TAG_XML_DATA_LEN: u32 = 212u32
+pub const TAG_XML_DATA: u32 = 213u32
+pub const TAG_ENCODED_ISSUER_LEN: u32 = 348u32
+pub const TAG_ENCODED_ISSUER: u32 = 349u32
+pub const TAG_ENCODED_SECURITY_DESC_LEN: u32 = 350u32
+pub const TAG_ENCODED_SECURITY_DESC: u32 = 351u32
+pub const TAG_ENCODED_LIST_EXEC_INST_LEN: u32 = 352u32
+pub const TAG_ENCODED_LIST_EXEC_INST: u32 = 353u32
+pub const TAG_ENCODED_TEXT_LEN: u32 = 354u32
+pub const TAG_ENCODED_TEXT: u32 = 355u32
+pub const TAG_ENCODED_SUBJECT_LEN: u32 = 356u32
+pub const TAG_ENCODED_SUBJECT: u32 = 357u32
+pub const TAG_ENCODED_HEADLINE_LEN: u32 = 358u32
+pub const TAG_ENCODED_HEADLINE: u32 = 359u32
+pub const TAG_ENCODED_ALLOC_TEXT_LEN: u32 = 360u32
+pub const TAG_ENCODED_ALLOC_TEXT: u32 = 361u32
+pub const TAG_ENCODED_UNDERLYING_ISSUER_LEN: u32 = 362u32
+pub const TAG_ENCODED_UNDERLYING_ISSUER: u32 = 363u32
+pub const TAG_ENCODED_UNDERLYING_SECURITY_DESC_LEN: u32 = 364u32
+pub const TAG_ENCODED_UNDERLYING_SECURITY_DESC: u32 = 365u32
+pub const TAG_ENCODED_LIST_STATUS_TEXT_LEN: u32 = 445u32
+pub const TAG_ENCODED_LIST_STATUS_TEXT: u32 = 446u32
+pub const TAG_ENCODED_LEG_ISSUER_LEN: u32 = 618u32
+pub const TAG_ENCODED_LEG_ISSUER: u32 = 619u32
+pub const TAG_ENCODED_LEG_SECURITY_DESC_LEN: u32 = 621u32
+pub const TAG_ENCODED_LEG_SECURITY_DESC: u32 = 622u32
+pub const TAG_ENCRYPTED_PASSWORD_LEN: u32 = 1401u32
+pub const TAG_ENCRYPTED_PASSWORD: u32 = 1402u32
+pub const TAG_ENCRYPTED_NEW_PASSWORD_LEN: u32 = 1403u32
+pub const TAG_ENCRYPTED_NEW_PASSWORD: u32 = 1404u32
+
+// Order Entry, Execution & Settlement Tags
+pub const TAG_ACCOUNT: u32 = 1u32
+pub const TAG_AVG_PX: u32 = 6u32
+pub const TAG_CL_ORD_ID: u32 = 11u32
+pub const TAG_COMMISSION: u32 = 12u32
+pub const TAG_COMM_TYPE: u32 = 13u32
+pub const TAG_CUM_QTY: u32 = 14u32
+pub const TAG_CURRENCY: u32 = 15u32
+pub const TAG_EXEC_ID: u32 = 17u32
+pub const TAG_EXEC_INST: u32 = 18u32
+pub const TAG_EXEC_REF_ID: u32 = 19u32
+pub const TAG_EXEC_TRANS_TYPE: u32 = 20u32
+pub const TAG_HANDL_INST: u32 = 21u32
+pub const TAG_SECURITY_ID_SOURCE: u32 = 22u32
+pub const TAG_LAST_MKT: u32 = 30u32
+pub const TAG_LAST_PX: u32 = 31u32
+pub const TAG_LAST_QTY: u32 = 32u32
+pub const TAG_ORDER_ID: u32 = 37u32
+pub const TAG_ORDER_QTY: u32 = 38u32
+pub const TAG_ORD_STATUS: u32 = 39u32
+pub const TAG_ORD_TYPE: u32 = 40u32
+pub const TAG_ORIG_CL_ORD_ID: u32 = 41u32
+pub const TAG_PRICE: u32 = 44u32
+pub const TAG_SECURITY_ID: u32 = 48u32
+pub const TAG_SIDE: u32 = 54u32
+pub const TAG_SYMBOL: u32 = 55u32
+pub const TAG_TIME_IN_FORCE: u32 = 59u32
+pub const TAG_TRANSACT_TIME: u32 = 60u32
+pub const TAG_SETTL_TYPE: u32 = 63u32
+pub const TAG_SETTL_DATE: u32 = 64u32
+pub const TAG_STOP_PX: u32 = 99u32
+pub const TAG_EX_DESTINATION: u32 = 100u32
+pub const TAG_CXL_REJ_REASON: u32 = 102u32
+pub const TAG_ORD_REJ_REASON: u32 = 103u32
+pub const TAG_MIN_QTY: u32 = 110u32
+pub const TAG_MAX_FLOOR: u32 = 111u32
+pub const TAG_EXPIRE_TIME: u32 = 126u32
+pub const TAG_NO_RELATED_SYM: u32 = 146u32
+pub const TAG_EXEC_TYPE: u32 = 150u32
+pub const TAG_LEAVES_QTY: u32 = 151u32
+pub const TAG_SECURITY_TYPE: u32 = 167u32
+pub const TAG_MATURITY_MONTH_YEAR: u32 = 200u32
+pub const TAG_STRIKE_PRICE: u32 = 202u32
+pub const TAG_SECURITY_EXCHANGE: u32 = 207u32
+pub const TAG_EXPIRE_DATE: u32 = 432u32
+pub const TAG_CXL_REJ_RESPONSE_TO: u32 = 434u32
+pub const TAG_PRODUCT: u32 = 460u32
+pub const TAG_CFI_CODE: u32 = 461u32
+
+// Market Data Tags
+pub const TAG_MD_REQ_ID: u32 = 262u32
+pub const TAG_SUBSCRIPTION_REQUEST_TYPE: u32 = 263u32
+pub const TAG_MARKET_DEPTH: u32 = 264u32
+pub const TAG_MD_UPDATE_TYPE: u32 = 265u32
+pub const TAG_AGGREGATED_BOOK: u32 = 266u32
+pub const TAG_NO_MD_ENTRY_TYPES: u32 = 267u32
+pub const TAG_NO_MD_ENTRIES: u32 = 268u32
+pub const TAG_MD_ENTRY_TYPE: u32 = 269u32
+pub const TAG_MD_ENTRY_PX: u32 = 270u32
+pub const TAG_MD_ENTRY_SIZE: u32 = 271u32
+pub const TAG_MD_ENTRY_DATE: u32 = 272u32
+pub const TAG_MD_ENTRY_TIME: u32 = 273u32
+pub const TAG_TICK_DIRECTION: u32 = 274u32
+pub const TAG_MD_MKT: u32 = 275u32
+pub const TAG_QUOTE_CONDITION: u32 = 276u32
+pub const TAG_TRADE_CONDITION: u32 = 277u32
+pub const TAG_MD_ENTRY_ID: u32 = 278u32
+pub const TAG_MD_UPDATE_ACTION: u32 = 279u32
+pub const TAG_MD_ENTRY_REF_ID: u32 = 280u32
+pub const TAG_MD_REQ_REJ_REASON: u32 = 281u32
+pub const TAG_MD_ENTRY_POSITION_NO: u32 = 290u32
+pub const TAG_NUMBER_OF_ORDERS: u32 = 346u32
+pub const TAG_MD_PRICE_LEVEL: u32 = 1023u32
+
+// Allocations, Parties & Multileg Repeating Group Tags
+pub const TAG_NO_ALLOCS: u32 = 78u32
+pub const TAG_ALLOC_ACCOUNT: u32 = 79u32
+pub const TAG_ALLOC_QTY: u32 = 80u32
+pub const TAG_ALLOC_TEXT: u32 = 161u32
+pub const TAG_ALLOC_PRICE: u32 = 366u32
+pub const TAG_INDIVIDUAL_ALLOC_ID: u32 = 467u32
+pub const TAG_PARTY_ID_SOURCE: u32 = 447u32
+pub const TAG_PARTY_ID: u32 = 448u32
+pub const TAG_PARTY_ROLE: u32 = 452u32
+pub const TAG_NO_PARTY_IDS: u32 = 453u32
+pub const TAG_PARTY_SUB_ID: u32 = 523u32
+pub const TAG_NESTED_PARTY_ID: u32 = 524u32
+pub const TAG_NESTED_PARTY_ID_SOURCE: u32 = 525u32
+pub const TAG_NESTED_PARTY_ROLE: u32 = 538u32
+pub const TAG_NO_NESTED_PARTY_IDS: u32 = 539u32
+pub const TAG_NO_LEGS: u32 = 555u32
+pub const TAG_LEG_CURRENCY: u32 = 556u32
+pub const TAG_LEG_PRICE: u32 = 566u32
+pub const TAG_LEG_SYMBOL: u32 = 600u32
+pub const TAG_LEG_SECURITY_ID: u32 = 602u32
+pub const TAG_LEG_SECURITY_ID_SOURCE: u32 = 603u32
+pub const TAG_LEG_CFI_CODE: u32 = 608u32
+pub const TAG_LEG_RATIO_QTY: u32 = 623u32
+pub const TAG_LEG_SIDE: u32 = 624u32
+pub const TAG_LEG_QTY: u32 = 687u32
+pub const TAG_NO_PARTY_SUB_IDS: u32 = 802u32
+pub const TAG_PARTY_SUB_ID_TYPE: u32 = 803u32
+
+// --- Raw Data Length Tag Mapping ---
+
+/// Return the paired raw binary `data` tag for a standard FIX `Length` tag (zero allocations).
+///
+/// Covers FIX 4.2, FIX 4.4, FIX 5.0 SP2, and FIXT.1.1 length/data pairs, including:
+/// `90/91` (`SecureDataLen`/`SecureData`), `93/89` (`SignatureLength`/`Signature`),
+/// `95/96` (`RawDataLength`/`RawData`), `212/213` (`XmlDataLen`/`XmlData`),
+/// `354/355` (`EncodedTextLen`/`EncodedText`), and all standard `Encoded*Len` / `Encrypted*Len` pairs.
+@inline
+pub fn raw_data_tag_for_length(len_tag: u32) -> Option<u32> {
+    match len_tag {
+        90u32 => .Some(91u32),
+        93u32 => .Some(89u32),
+        95u32 => .Some(96u32),
+        212u32 => .Some(213u32),
+        348u32 => .Some(349u32),
+        350u32 => .Some(351u32),
+        352u32 => .Some(353u32),
+        354u32 => .Some(355u32),
+        356u32 => .Some(357u32),
+        358u32 => .Some(359u32),
+        360u32 => .Some(361u32),
+        362u32 => .Some(363u32),
+        364u32 => .Some(365u32),
+        445u32 => .Some(446u32),
+        618u32 => .Some(619u32),
+        621u32 => .Some(622u32),
+        1401u32 => .Some(1402u32),
+        1403u32 => .Some(1404u32),
+        _ => .None,
+    }
+}
+
+/// True iff `tag` is a standard FIX raw-data length tag.
+@inline
+pub fn is_raw_data_length_tag(tag: u32) -> bool {
+    raw_data_tag_for_length(tag).is_some()
+}
+
+/// True iff `tag` is a standard FIX raw binary data payload tag.
+@inline
+pub fn is_raw_data_tag(tag: u32) -> bool {
+    match tag {
+        89u32 | 91u32 | 96u32 | 213u32 | 349u32 | 351u32 | 353u32 | 355u32 | 357u32
+        | 359u32 | 361u32 | 363u32 | 365u32 | 446u32 | 619u32 | 622u32 | 1402u32 | 1404u32 => true,
+        _ => false,
+    }
+}
+
+// --- FIX Standard Dictionary Name Lookups ---
+
+/// Return the canonical FIX field name for standard tag number `tag`, or `.None` if unknown/custom.
+pub fn tag_name(tag: u32) -> Option<str> {
+    match tag {
+        1u32 => .Some("Account"),
+        6u32 => .Some("AvgPx"),
+        7u32 => .Some("BeginSeqNo"),
+        8u32 => .Some("BeginString"),
+        9u32 => .Some("BodyLength"),
+        10u32 => .Some("CheckSum"),
+        11u32 => .Some("ClOrdID"),
+        12u32 => .Some("Commission"),
+        13u32 => .Some("CommType"),
+        14u32 => .Some("CumQty"),
+        15u32 => .Some("Currency"),
+        16u32 => .Some("EndSeqNo"),
+        17u32 => .Some("ExecID"),
+        18u32 => .Some("ExecInst"),
+        19u32 => .Some("ExecRefID"),
+        20u32 => .Some("ExecTransType"),
+        21u32 => .Some("HandlInst"),
+        22u32 => .Some("SecurityIDSource"),
+        30u32 => .Some("LastMkt"),
+        31u32 => .Some("LastPx"),
+        32u32 => .Some("LastQty"),
+        34u32 => .Some("MsgSeqNum"),
+        35u32 => .Some("MsgType"),
+        36u32 => .Some("NewSeqNo"),
+        37u32 => .Some("OrderID"),
+        38u32 => .Some("OrderQty"),
+        39u32 => .Some("OrdStatus"),
+        40u32 => .Some("OrdType"),
+        41u32 => .Some("OrigClOrdID"),
+        43u32 => .Some("PossDupFlag"),
+        44u32 => .Some("Price"),
+        45u32 => .Some("RefSeqNum"),
+        48u32 => .Some("SecurityID"),
+        49u32 => .Some("SenderCompID"),
+        50u32 => .Some("SenderSubID"),
+        52u32 => .Some("SendingTime"),
+        54u32 => .Some("Side"),
+        55u32 => .Some("Symbol"),
+        56u32 => .Some("TargetCompID"),
+        57u32 => .Some("TargetSubID"),
+        58u32 => .Some("Text"),
+        59u32 => .Some("TimeInForce"),
+        60u32 => .Some("TransactTime"),
+        63u32 => .Some("SettlType"),
+        64u32 => .Some("SettlDate"),
+        78u32 => .Some("NoAllocs"),
+        79u32 => .Some("AllocAccount"),
+        80u32 => .Some("AllocQty"),
+        89u32 => .Some("Signature"),
+        90u32 => .Some("SecureDataLen"),
+        91u32 => .Some("SecureData"),
+        93u32 => .Some("SignatureLength"),
+        95u32 => .Some("RawDataLength"),
+        96u32 => .Some("RawData"),
+        97u32 => .Some("PossResend"),
+        98u32 => .Some("EncryptMethod"),
+        99u32 => .Some("StopPx"),
+        100u32 => .Some("ExDestination"),
+        102u32 => .Some("CxlRejReason"),
+        103u32 => .Some("OrdRejReason"),
+        108u32 => .Some("HeartBtInt"),
+        110u32 => .Some("MinQty"),
+        111u32 => .Some("MaxFloor"),
+        112u32 => .Some("TestReqID"),
+        122u32 => .Some("OrigSendingTime"),
+        123u32 => .Some("GapFillFlag"),
+        126u32 => .Some("ExpireTime"),
+        141u32 => .Some("ResetSeqNumFlag"),
+        146u32 => .Some("NoRelatedSym"),
+        150u32 => .Some("ExecType"),
+        151u32 => .Some("LeavesQty"),
+        161u32 => .Some("AllocText"),
+        167u32 => .Some("SecurityType"),
+        200u32 => .Some("MaturityMonthYear"),
+        202u32 => .Some("StrikePrice"),
+        207u32 => .Some("SecurityExchange"),
+        212u32 => .Some("XmlDataLen"),
+        213u32 => .Some("XmlData"),
+        262u32 => .Some("MDReqID"),
+        263u32 => .Some("SubscriptionRequestType"),
+        264u32 => .Some("MarketDepth"),
+        265u32 => .Some("MDUpdateType"),
+        266u32 => .Some("AggregatedBook"),
+        267u32 => .Some("NoMDEntryTypes"),
+        268u32 => .Some("NoMDEntries"),
+        269u32 => .Some("MDEntryType"),
+        270u32 => .Some("MDEntryPx"),
+        271u32 => .Some("MDEntrySize"),
+        272u32 => .Some("MDEntryDate"),
+        273u32 => .Some("MDEntryTime"),
+        274u32 => .Some("TickDirection"),
+        275u32 => .Some("MDMkt"),
+        276u32 => .Some("QuoteCondition"),
+        277u32 => .Some("TradeCondition"),
+        278u32 => .Some("MDEntryID"),
+        279u32 => .Some("MDUpdateAction"),
+        280u32 => .Some("MDEntryRefID"),
+        281u32 => .Some("MDReqRejReason"),
+        290u32 => .Some("MDEntryPositionNo"),
+        346u32 => .Some("NumberOfOrders"),
+        347u32 => .Some("MessageEncoding"),
+        348u32 => .Some("EncodedIssuerLen"),
+        349u32 => .Some("EncodedIssuer"),
+        350u32 => .Some("EncodedSecurityDescLen"),
+        351u32 => .Some("EncodedSecurityDesc"),
+        352u32 => .Some("EncodedListExecInstLen"),
+        353u32 => .Some("EncodedListExecInst"),
+        354u32 => .Some("EncodedTextLen"),
+        355u32 => .Some("EncodedText"),
+        356u32 => .Some("EncodedSubjectLen"),
+        357u32 => .Some("EncodedSubject"),
+        358u32 => .Some("EncodedHeadlineLen"),
+        359u32 => .Some("EncodedHeadline"),
+        360u32 => .Some("EncodedAllocTextLen"),
+        361u32 => .Some("EncodedAllocText"),
+        362u32 => .Some("EncodedUnderlyingIssuerLen"),
+        363u32 => .Some("EncodedUnderlyingIssuer"),
+        364u32 => .Some("EncodedUnderlyingSecurityDescLen"),
+        365u32 => .Some("EncodedUnderlyingSecurityDesc"),
+        366u32 => .Some("AllocPrice"),
+        371u32 => .Some("RefTagID"),
+        372u32 => .Some("RefMsgType"),
+        373u32 => .Some("SessionRejectReason"),
+        379u32 => .Some("BusinessRejectRefID"),
+        380u32 => .Some("BusinessRejectReason"),
+        432u32 => .Some("ExpireDate"),
+        434u32 => .Some("CxlRejResponseTo"),
+        445u32 => .Some("EncodedListStatusTextLen"),
+        446u32 => .Some("EncodedListStatusText"),
+        447u32 => .Some("PartyIDSource"),
+        448u32 => .Some("PartyID"),
+        452u32 => .Some("PartyRole"),
+        453u32 => .Some("NoPartyIDs"),
+        460u32 => .Some("Product"),
+        461u32 => .Some("CFICode"),
+        467u32 => .Some("IndividualAllocID"),
+        523u32 => .Some("PartySubID"),
+        524u32 => .Some("NestedPartyID"),
+        525u32 => .Some("NestedPartyIDSource"),
+        538u32 => .Some("NestedPartyRole"),
+        539u32 => .Some("NoNestedPartyIDs"),
+        553u32 => .Some("Username"),
+        554u32 => .Some("Password"),
+        555u32 => .Some("NoLegs"),
+        556u32 => .Some("LegCurrency"),
+        566u32 => .Some("LegPrice"),
+        600u32 => .Some("LegSymbol"),
+        602u32 => .Some("LegSecurityID"),
+        603u32 => .Some("LegSecurityIDSource"),
+        608u32 => .Some("LegCFICode"),
+        618u32 => .Some("EncodedLegIssuerLen"),
+        619u32 => .Some("EncodedLegIssuer"),
+        621u32 => .Some("EncodedLegSecurityDescLen"),
+        622u32 => .Some("EncodedLegSecurityDesc"),
+        623u32 => .Some("LegRatioQty"),
+        624u32 => .Some("LegSide"),
+        687u32 => .Some("LegQty"),
+        802u32 => .Some("NoPartySubIDs"),
+        803u32 => .Some("PartySubIDType"),
+        1023u32 => .Some("MDPriceLevel"),
+        1128u32 => .Some("ApplVerID"),
+        1137u32 => .Some("DefaultApplVerID"),
+        1401u32 => .Some("EncryptedPasswordLen"),
+        1402u32 => .Some("EncryptedPassword"),
+        1403u32 => .Some("EncryptedNewPasswordLen"),
+        1404u32 => .Some("EncryptedNewPassword"),
+        _ => .None,
+    }
+}
+
+/// Return the canonical FIX message type name for `MsgType` (tag `35`), or `.None` if unknown.
+pub fn msg_type_name(code: str) -> Option<str> {
+    if code == "0" { .Some("Heartbeat") }
+    else if code == "1" { .Some("TestRequest") }
+    else if code == "2" { .Some("ResendRequest") }
+    else if code == "3" { .Some("Reject") }
+    else if code == "4" { .Some("SequenceReset") }
+    else if code == "5" { .Some("Logout") }
+    else if code == "6" { .Some("IOI") }
+    else if code == "7" { .Some("Advertisement") }
+    else if code == "8" { .Some("ExecutionReport") }
+    else if code == "9" { .Some("OrderCancelReject") }
+    else if code == "A" { .Some("Logon") }
+    else if code == "B" { .Some("News") }
+    else if code == "C" { .Some("Email") }
+    else if code == "D" { .Some("NewOrderSingle") }
+    else if code == "E" { .Some("NewOrderList") }
+    else if code == "F" { .Some("OrderCancelRequest") }
+    else if code == "G" { .Some("OrderCancelReplaceRequest") }
+    else if code == "H" { .Some("OrderStatusRequest") }
+    else if code == "J" { .Some("AllocationInstruction") }
+    else if code == "P" { .Some("AllocationInstructionAck") }
+    else if code == "Q" { .Some("DontKnowTrade") }
+    else if code == "R" { .Some("QuoteRequest") }
+    else if code == "S" { .Some("Quote") }
+    else if code == "T" { .Some("SettlementInstructions") }
+    else if code == "V" { .Some("MarketDataRequest") }
+    else if code == "W" { .Some("MarketDataSnapshotFullRefresh") }
+    else if code == "X" { .Some("MarketDataIncrementalRefresh") }
+    else if code == "Y" { .Some("MarketDataRequestReject") }
+    else if code == "Z" { .Some("QuoteCancel") }
+    else if code == "a" { .Some("QuoteStatusRequest") }
+    else if code == "b" { .Some("MassQuoteAcknowledgement") }
+    else if code == "c" { .Some("SecurityDefinitionRequest") }
+    else if code == "d" { .Some("SecurityDefinition") }
+    else if code == "e" { .Some("SecurityStatusRequest") }
+    else if code == "f" { .Some("SecurityStatus") }
+    else if code == "g" { .Some("TradingSessionStatusRequest") }
+    else if code == "h" { .Some("TradingSessionStatus") }
+    else if code == "i" { .Some("MassQuote") }
+    else if code == "j" { .Some("BusinessMessageReject") }
+    else if code == "q" { .Some("OrderMassCancelRequest") }
+    else if code == "r" { .Some("OrderMassCancelReport") }
+    else if code == "s" { .Some("NewOrderCross") }
+    else if code == "x" { .Some("SecurityListRequest") }
+    else if code == "y" { .Some("SecurityList") }
+    else if code == "AB" { .Some("NewOrderMultileg") }
+    else if code == "AC" { .Some("MultilegOrderCancelReplace") }
+    else if code == "AE" { .Some("TradeCaptureReport") }
+    else if code == "AN" { .Some("RequestForPositions") }
+    else if code == "AP" { .Some("PositionReport") }
+    else if code == "AR" { .Some("TradeCaptureReportAck") }
+    else { .None }
+}
+
+/// Human-readable name for FIX `Side` (tag `54`).
+pub fn side_name(code: u8) -> Option<str> {
+    match code {
+        49u8 => .Some("Buy"),
+        50u8 => .Some("Sell"),
+        51u8 => .Some("BuyMinus"),
+        52u8 => .Some("SellPlus"),
+        53u8 => .Some("SellShort"),
+        54u8 => .Some("SellShortExempt"),
+        55u8 => .Some("Undisclosed"),
+        56u8 => .Some("Cross"),
+        57u8 => .Some("CrossShort"),
+        _ => .None,
+    }
+}
+
+/// Human-readable name for FIX `OrdType` (tag `40`).
+pub fn ord_type_name(code: u8) -> Option<str> {
+    match code {
+        49u8 => .Some("Market"),
+        50u8 => .Some("Limit"),
+        51u8 => .Some("Stop"),
+        52u8 => .Some("StopLimit"),
+        53u8 => .Some("MarketOnClose"),
+        54u8 => .Some("WithOrWithout"),
+        55u8 => .Some("LimitOrBetter"),
+        56u8 => .Some("LimitWithOrWithout"),
+        57u8 => .Some("OnBasis"),
+        80u8 => .Some("Pegged"),
+        _ => .None,
+    }
+}
+
+/// Human-readable name for FIX `OrdStatus` (tag `39`) and `ExecType` (tag `150`).
+pub fn ord_status_name(code: u8) -> Option<str> {
+    match code {
+        48u8 => .Some("New"),
+        49u8 => .Some("PartiallyFilled"),
+        50u8 => .Some("Filled"),
+        51u8 => .Some("DoneForDay"),
+        52u8 => .Some("Canceled"),
+        53u8 => .Some("Replaced"),
+        54u8 => .Some("PendingCancel"),
+        55u8 => .Some("Stopped"),
+        56u8 => .Some("Rejected"),
+        57u8 => .Some("Suspended"),
+        65u8 => .Some("PendingNew"),
+        66u8 => .Some("Calculated"),
+        67u8 => .Some("Expired"),
+        69u8 => .Some("PendingReplace"),
+        70u8 => .Some("Trade"),
+        73u8 => .Some("OrderStatus"),
+        _ => .None,
+    }
+}
+
+/// Human-readable name for FIX `TimeInForce` (tag `59`).
+pub fn time_in_force_name(code: u8) -> Option<str> {
+    match code {
+        48u8 => .Some("Day"),
+        49u8 => .Some("GoodTillCancel"),
+        50u8 => .Some("AtTheOpening"),
+        51u8 => .Some("ImmediateOrCancel"),
+        52u8 => .Some("FillOrKill"),
+        53u8 => .Some("GoodTillCrossing"),
+        54u8 => .Some("GoodTillDate"),
+        55u8 => .Some("AtTheClose"),
+        _ => .None,
+    }
+}
+
+/// Human-readable name for FIX `MDEntryType` (tag `269`).
+pub fn md_entry_type_name(code: u8) -> Option<str> {
+    match code {
+        48u8 => .Some("Bid"),
+        49u8 => .Some("Offer"),
+        50u8 => .Some("Trade"),
+        51u8 => .Some("IndexValue"),
+        52u8 => .Some("OpeningPrice"),
+        53u8 => .Some("ClosingPrice"),
+        54u8 => .Some("SettlementPrice"),
+        55u8 => .Some("TradingSessionHighPrice"),
+        56u8 => .Some("TradingSessionLowPrice"),
+        57u8 => .Some("TradingSessionVWAPPrice"),
+        65u8 => .Some("Imbalance"),
+        66u8 => .Some("TradeVolume"),
+        67u8 => .Some("OpenInterest"),
+        _ => .None,
+    }
+}
+
+// --- Exact Financial Decimal (`FixDecimal`) ---
+
+/// Maximum supported decimal scale (`10^18` fits inside signed 64-bit `mantissa`).
+pub const MAX_DECIMAL_SCALE: u8 = 18u8
+
+/// Exact powers of 10 from `10^0` through `10^18`.
+priv const POW10_U64: [u64; 19] = [
+    1u64,
+    10u64,
+    100u64,
+    1_000u64,
+    10_000u64,
+    100_000u64,
+    1_000_000u64,
+    10_000_000u64,
+    100_000_000u64,
+    1_000_000_000u64,
+    10_000_000_000u64,
+    100_000_000_000u64,
+    1_000_000_000_000u64,
+    10_000_000_000_000u64,
+    100_000_000_000_000u64,
+    1_000_000_000_000_000u64,
+    10_000_000_000_000_000u64,
+    100_000_000_000_000_000u64,
+    1_000_000_000_000_000_000u64,
+]
+
+/// Maximum positive magnitude for `i64` (`2^63 - 1`).
+priv const I64_MAX_U64: u64 = 9_223_372_036_854_775_807u64
+
+/// Maximum negative magnitude for `i64` (`2^63`, corresponding to `i64::MIN`).
+priv const I64_MIN_MAG_U64: u64 = 9_223_372_036_854_775_808u64
+
+/// Exact fixed-scale base-10 financial number (`mantissa * 10^(-scale)`),
+/// eliminating IEEE-754 binary floating-point rounding drift for prices, quantities, and notional values.
+///
+/// Semantic equality (`==`) and ordering (`<`, `<=`, `>`, `>=`) compare exact mathematical value
+/// regardless of trailing fractional zeros (`123.45 == 123.4500`). Use `same_repr` to compare
+/// exact `(mantissa, scale)` representations.
+@derive(Copy, Show)
+pub struct FixDecimal {
+    /// Signed unscaled decimal significand.
+    pub mantissa: i64,
+    /// Number of decimal fractional digits (`0..=18`).
+    pub scale: u8,
+}
+
+@inline @overflow(wrap)
+priv fn i64_abs_u64(x: i64) -> u64 {
+    if x >= 0i64 { x.to_u64() } else { 0u64 - x.to_u64() }
+}
+
+@inline @overflow(wrap)
+priv fn wrap_neg_u64_to_i64(mag: u64) -> i64 {
+    (0u64 - mag).to_i64()
+}
+
+priv fn signed_from_u64(neg: bool, mag: u64) -> i64 fails { FixError } {
+    if mag == 0u64 { return 0i64 }
+    if !neg {
+        if mag > I64_MAX_U64 { fail .DecimalOverflow }
+        mag.to_i64()
+    } else {
+        if mag > I64_MIN_MAG_U64 { fail .DecimalOverflow }
+        wrap_neg_u64_to_i64(mag)
+    }
+}
+
+priv fn checked_mul_u64(a: u64, b: u64) -> Option<u64> {
+    if a == 0u64 || b == 0u64 { return .Some(0u64) }
+    if a > std.u64.MAX / b { return .None }
+    .Some(a * b)
+}
+
+/// Exact 64x64 -> 128-bit unsigned multiplication returning `(hi, lo)`.
+priv fn mul_u64_wide(a: u64, b: u64) -> (u64, u64) {
+    let mask32: u64 = 4_294_967_295u64
+    let a0: u64 = a & mask32
+    let a1: u64 = a >> 32u64
+    let b0: u64 = b & mask32
+    let b1: u64 = b >> 32u64
+
+    let p00: u64 = a0 * b0
+    let p01: u64 = a0 * b1
+    let p10: u64 = a1 * b0
+    let p11: u64 = a1 * b1
+
+    let mid: u64 = (p00 >> 32u64) + (p01 & mask32) + (p10 & mask32)
+    let lo: u64 = (p00 & mask32) | (mid << 32u64)
+    let hi: u64 = p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+    (hi, lo)
+}
+
+/// Exact 128-bit unsigned division by `10`, returning `(q_hi, q_lo, rem)`.
+priv fn div10_u128(hi: u64, lo: u64) -> (u64, u64, u64) {
+    let mask32: u64 = 4_294_967_295u64
+    let q_hi: u64 = hi / 10u64
+    let r_hi: u64 = hi % 10u64
+
+    let t1: u64 = (r_hi << 32u64) | (lo >> 32u64)
+    let q1: u64 = t1 / 10u64
+    let r1: u64 = t1 % 10u64
+
+    let t0: u64 = (r1 << 32u64) | (lo & mask32)
+    let q0: u64 = t0 / 10u64
+    let rem: u64 = t0 % 10u64
+
+    let q_lo: u64 = (q1 << 32u64) | q0
+    (q_hi, q_lo, rem)
+}
+
+priv fn checked_add_signed(a: i64, b: i64) -> i64 fails { FixError } {
+    let neg_a: bool = a < 0i64
+    let neg_b: bool = b < 0i64
+    let mag_a: u64 = i64_abs_u64(a)
+    let mag_b: u64 = i64_abs_u64(b)
+    if neg_a == neg_b {
+        if mag_a > std.u64.MAX - mag_b { fail .DecimalOverflow }
+        signed_from_u64(neg_a, mag_a + mag_b)?
+    } else if mag_a >= mag_b {
+        signed_from_u64(neg_a, mag_a - mag_b)?
+    } else {
+        signed_from_u64(neg_b, mag_b - mag_a)?
+    }
+}
+
+/// Construct a validated `FixDecimal`, rejecting `scale > 18`.
+pub fn FixDecimal.new(mantissa: i64, scale: u8) -> FixDecimal fails { FixError } {
+    if scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    FixDecimal { mantissa, scale }
+}
+
+/// Construct a `FixDecimal` from an integer with `scale = 0`.
+@inline
+pub fn FixDecimal.from_i64(v: i64) -> FixDecimal {
+    FixDecimal { mantissa: v, scale: 0u8 }
+}
+
+/// Exact zero (`0` with `scale = 0`).
+@inline
+pub fn FixDecimal.zero() -> FixDecimal {
+    FixDecimal { mantissa: 0i64, scale: 0u8 }
+}
+
+/// True iff the numeric value is zero.
+@inline
+pub fn FixDecimal.is_zero(d: FixDecimal) -> bool {
+    d.mantissa == 0i64
+}
+
+/// True iff the numeric value is strictly negative.
+@inline
+pub fn FixDecimal.is_negative(d: FixDecimal) -> bool {
+    d.mantissa < 0i64
+}
+
+/// True iff `a` and `b` have identical `(mantissa, scale)` wire representations.
+@inline
+pub fn FixDecimal.same_repr(a: FixDecimal, b: FixDecimal) -> bool {
+    a.mantissa == b.mantissa && a.scale == b.scale
+}
+
+/// Strip redundant trailing fractional zeros (`123.4500` -> `123.45`, `0.00` -> `0`).
+pub fn FixDecimal.normalize(d: FixDecimal) -> FixDecimal {
+    if d.mantissa == 0i64 {
+        return FixDecimal { mantissa: 0i64, scale: 0u8 }
+    }
+    let neg: bool = d.mantissa < 0i64
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    let sc: u8 = if d.scale > MAX_DECIMAL_SCALE { MAX_DECIMAL_SCALE } else { d.scale }
+    while sc > 0u8 && (mag % 10u64) == 0u64 {
+        mag = mag / 10u64
+        sc -= 1u8
+    }
+    let m: i64 = if !neg { mag.to_i64() } else { wrap_neg_u64_to_i64(mag) }
+    FixDecimal { mantissa: m, scale: sc }
+}
+
+/// Rescale `d` exactly to `new_scale` (`0..=18`), failing `.DecimalOverflow` if multiplying
+/// overflows `i64` or if narrowing would discard non-zero fractional digits.
+pub fn FixDecimal.rescale(d: FixDecimal, new_scale: u8) -> FixDecimal fails { FixError } {
+    if new_scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    if d.scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    if d.mantissa == 0i64 {
+        return FixDecimal { mantissa: 0i64, scale: new_scale }
+    }
+    if d.scale == new_scale { return d }
+    let neg: bool = d.mantissa < 0i64
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    if new_scale > d.scale {
+        let diff: u64 = (new_scale - d.scale).to_u64()
+        let factor: u64 = POW10_U64[diff]
+        let .Some(scaled) = checked_mul_u64(mag, factor) else { fail .DecimalOverflow }
+        let m: i64 = signed_from_u64(neg, scaled)?
+        FixDecimal { mantissa: m, scale: new_scale }
+    } else {
+        let diff: u64 = (d.scale - new_scale).to_u64()
+        let div: u64 = POW10_U64[diff]
+        if (mag % div) != 0u64 { fail .DecimalOverflow }
+        let m: i64 = signed_from_u64(neg, mag / div)?
+        FixDecimal { mantissa: m, scale: new_scale }
+    }
+}
+
+/// Round `d` to `new_scale` fractional digits using half-away-from-zero financial rounding.
+pub fn FixDecimal.round_to(d: FixDecimal, new_scale: u8) -> FixDecimal fails { FixError } {
+    if new_scale > MAX_DECIMAL_SCALE || d.scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    if new_scale >= d.scale { return d.rescale(new_scale)? }
+    let neg: bool = d.mantissa < 0i64
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    let diff: u64 = (d.scale - new_scale).to_u64()
+    let div: u64 = POW10_U64[diff]
+    let q: u64 = mag / div
+    let r: u64 = mag % div
+    let half: u64 = div / 2u64
+    let rounded: u64 = if r >= half { q + 1u64 } else { q }
+    let m: i64 = signed_from_u64(neg, rounded)?
+    FixDecimal { mantissa: m, scale: new_scale }
+}
+
+/// Exact negation (`-d`), failing `.DecimalOverflow` only on `-i64::MIN`.
+pub fn FixDecimal.neg(d: FixDecimal) -> FixDecimal fails { FixError } {
+    if d.mantissa == 0i64 { return d }
+    let neg: bool = d.mantissa > 0i64
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    let m: i64 = signed_from_u64(neg, mag)?
+    FixDecimal { mantissa: m, scale: d.scale }
+}
+
+/// Exact absolute value (`|d|`), failing `.DecimalOverflow` only on `|i64::MIN|`.
+pub fn FixDecimal.abs(d: FixDecimal) -> FixDecimal fails { FixError } {
+    if d.mantissa >= 0i64 { return d }
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    let m: i64 = signed_from_u64(false, mag)?
+    FixDecimal { mantissa: m, scale: d.scale }
+}
+
+/// Parse a FIX decimal (`[-]digits[.digits]`) from raw ASCII bytes with zero heap allocations.
+///
+/// Rejects empty strings, whitespace, scientific notation (`1e5`), multiple decimal points,
+/// scale exceeding 18 fractional digits, or mantissa overflowing signed 64-bit `i64`.
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn FixDecimal.parse_bytes(bytes: [u8]) -> FixDecimal fails { FixError } {
+    let n: u64 = bytes.len()
+    if n == 0u64 { fail .InvalidDecimal { at: 0u64 } }
+
+    let pos: u64 = 0u64
+    let neg: bool = false
+    if bytes[0u64] == 45u8 {
+        neg = true
+        pos = 1u64
+    } else if bytes[0u64] == 43u8 {
+        pos = 1u64
+    }
+    if pos >= n { fail .InvalidDecimal { at: 0u64 } }
+
+    let seen_dot: bool = false
+    let digit_count: u64 = 0u64
+    let scale: u8 = 0u8
+    let mag: u64 = 0u64
+    let limit: u64 = if neg { I64_MIN_MAG_U64 } else { I64_MAX_U64 }
+
+    while pos < n {
+        let b: u8 = bytes[pos]
+        if b == 46u8 {
+            if seen_dot { fail .InvalidDecimal { at: pos } }
+            seen_dot = true
+            pos += 1u64
+        } else if is_ascii_digit(b) {
+            let d: u64 = (b - 48u8).to_u64()
+            digit_count += 1u64
+            if seen_dot {
+                if scale >= MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+                scale += 1u8
+            }
+            if mag > (limit - d) / 10u64 {
+                fail .DecimalOverflow
+            }
+            mag = mag * 10u64 + d
+            pos += 1u64
+        } else {
+            fail .InvalidDecimal { at: pos }
+        }
+    }
+
+    if digit_count == 0u64 {
+        fail .InvalidDecimal { at: 0u64 }
+    }
+    let mantissa: i64 = signed_from_u64(neg, mag)?
+    FixDecimal { mantissa, scale }
+}
+
+/// Parse a FIX decimal from a `str` (zero-copy over UTF-8 bytes).
+pub fn FixDecimal.parse(s: str) -> FixDecimal fails { FixError } {
+    FixDecimal.parse_bytes(s)?
+}
+
+/// Append the canonical decimal wire text of `d` into `out` (preserving `d.scale` trailing zeros).
+pub fn FixDecimal.write_bytes(d: FixDecimal, mut out: std.bytes.Bytes) {
+    let sc: u8 = if d.scale > MAX_DECIMAL_SCALE { MAX_DECIMAL_SCALE } else { d.scale }
+    let neg: bool = d.mantissa < 0i64
+    let mag: u64 = i64_abs_u64(d.mantissa)
+    if neg {
+        out.push_byte(45u8)
+    }
+    if sc == 0u8 {
+        out.push_u64(mag)
+        return
+    }
+    let div: u64 = POW10_U64[sc.to_u64()]
+    let int_part: u64 = mag / div
+    let frac_part: u64 = mag % div
+    out.push_u64(int_part)
+    out.push_byte(46u8)
+    // Emit exactly `sc` zero-padded fractional digits
+    let digits: [u8; 18] = [48u8; 18]
+    let rem: u64 = frac_part
+    let idx: u64 = sc.to_u64()
+    while idx > 0u64 {
+        idx -= 1u64
+        digits[idx] = (48u64 + (rem % 10u64)).to_u8()
+        rem = rem / 10u64
+    }
+    out.push_bytes(digits[0u64..sc.to_u64()])
+}
+
+/// Format `d` as canonical FIX decimal text (`"123.4500"`, `"-0.0025"`, `"0"`).
+pub fn FixDecimal.format(d: FixDecimal) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    d.write_bytes(mut out)
+    out.to_str() ?? "0"
+}
+
+/// Compare two `FixDecimal` values by exact mathematical value (overflow-free across full `i64` x `0..=18`).
+pub fn FixDecimal.cmp_value(a: FixDecimal, b: FixDecimal) -> Ordering {
+    if a.mantissa == 0i64 && b.mantissa == 0i64 { return .Equal }
+    if a.mantissa < 0i64 && b.mantissa >= 0i64 { return .Less }
+    if a.mantissa >= 0i64 && b.mantissa < 0i64 { return .Greater }
+
+    let both_neg: bool = a.mantissa < 0i64
+    let ua: u64 = i64_abs_u64(a.mantissa)
+    let ub: u64 = i64_abs_u64(b.mantissa)
+    let sa: u64 = if a.scale > MAX_DECIMAL_SCALE { MAX_DECIMAL_SCALE.to_u64() } else { a.scale.to_u64() }
+    let sb: u64 = if b.scale > MAX_DECIMAL_SCALE { MAX_DECIMAL_SCALE.to_u64() } else { b.scale.to_u64() }
+
+    let da: u64 = POW10_U64[sa]
+    let db: u64 = POW10_U64[sb]
+    let ia: u64 = ua / da
+    let ib: u64 = ub / db
+
+    let mag_ord: Ordering = if ia < ib {
+        .Less
+    } else if ia > ib {
+        .Greater
+    } else {
+        let fa: u64 = ua % da
+        let fb: u64 = ub % db
+        let max_s: u64 = if sa >= sb { sa } else { sb }
+        let fa_aligned: u64 = fa * POW10_U64[max_s - sa]
+        let fb_aligned: u64 = fb * POW10_U64[max_s - sb]
+        if fa_aligned < fb_aligned {
+            .Less
+        } else if fa_aligned > fb_aligned {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    if both_neg { mag_ord.reverse() } else { mag_ord }
+}
+
+/// Align two `FixDecimal`s to a common scale for exact `add`/`sub`, falling back to normalized
+/// operands when trailing zeros would otherwise cause avoidable scaling overflow.
+priv fn align_pair(a: FixDecimal, b: FixDecimal) -> (i64, i64, u8) fails { FixError } {
+    if a.scale > MAX_DECIMAL_SCALE || b.scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    let target: u8 = if a.scale >= b.scale { a.scale } else { b.scale }
+    match try a.rescale(target) {
+        .Ok(ra) => match try b.rescale(target) {
+            .Ok(rb) => return (ra.mantissa, rb.mantissa, target),
+            .Err(_) => (),
+        },
+        .Err(_) => (),
+    }
+    let na: FixDecimal = a.normalize()
+    let nb: FixDecimal = b.normalize()
+    let nt: u8 = if na.scale >= nb.scale { na.scale } else { nb.scale }
+    let ra2: FixDecimal = na.rescale(nt)?
+    let rb2: FixDecimal = nb.rescale(nt)?
+    (ra2.mantissa, rb2.mantissa, nt)
+}
+
+/// Exact financial addition `a + b` (no IEEE-754 drift), failing `.DecimalOverflow` on overflow.
+pub fn FixDecimal.add(a: FixDecimal, b: FixDecimal) -> FixDecimal fails { FixError } {
+    let aligned: (i64, i64, u8) = align_pair(a, b)?
+    let sum: i64 = checked_add_signed(aligned.0, aligned.1)?
+    FixDecimal { mantissa: sum, scale: aligned.2 }
+}
+
+/// Exact financial subtraction `a - b` (no IEEE-754 drift), failing `.DecimalOverflow` on overflow.
+pub fn FixDecimal.sub(a: FixDecimal, b: FixDecimal) -> FixDecimal fails { FixError } {
+    let aligned: (i64, i64, u8) = align_pair(a, b)?
+    let neg_a: bool = aligned.0 < 0i64
+    let neg_b_flipped: bool = aligned.1 > 0i64
+    let mag_a: u64 = i64_abs_u64(aligned.0)
+    let mag_b: u64 = i64_abs_u64(aligned.1)
+    let res: i64 = if aligned.1 == 0i64 {
+        aligned.0
+    } else if neg_a == neg_b_flipped {
+        if mag_a > std.u64.MAX - mag_b { fail .DecimalOverflow }
+        signed_from_u64(neg_a, mag_a + mag_b)?
+    } else if mag_a >= mag_b {
+        signed_from_u64(neg_a, mag_a - mag_b)?
+    } else {
+        signed_from_u64(neg_b_flipped, mag_b - mag_a)?
+    }
+    FixDecimal { mantissa: res, scale: aligned.2 }
+}
+
+/// Exact multiplication of a `FixDecimal` price/rate by an integer quantity `qty` (`price * qty`).
+pub fn FixDecimal.mul_qty(d: FixDecimal, qty: i64) -> FixDecimal fails { FixError } {
+    if d.scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    if d.mantissa == 0i64 || qty == 0i64 {
+        return FixDecimal { mantissa: 0i64, scale: d.scale }
+    }
+    let neg: bool = (d.mantissa < 0i64) != (qty < 0i64)
+    let mag_d: u64 = i64_abs_u64(d.mantissa)
+    let mag_q: u64 = i64_abs_u64(qty)
+    let .Some(prod) = checked_mul_u64(mag_d, mag_q) else { fail .DecimalOverflow }
+    let m: i64 = signed_from_u64(neg, prod)?
+    FixDecimal { mantissa: m, scale: d.scale }
+}
+
+/// Exact multiplication of two `FixDecimal` values (`a * b`) using exact 128-bit intermediate
+/// arithmetic, trimming trailing fractional zeros only when needed to remain exact within
+/// `i64` mantissa and `scale <= 18`.
+pub fn FixDecimal.mul(a: FixDecimal, b: FixDecimal) -> FixDecimal fails { FixError } {
+    if a.scale > MAX_DECIMAL_SCALE || b.scale > MAX_DECIMAL_SCALE { fail .DecimalOverflow }
+    if a.mantissa == 0i64 || b.mantissa == 0i64 {
+        let sc_sum: u8 = a.scale + b.scale
+        let out_sc: u8 = if sc_sum > MAX_DECIMAL_SCALE { MAX_DECIMAL_SCALE } else { sc_sum }
+        return FixDecimal { mantissa: 0i64, scale: out_sc }
+    }
+    let neg: bool = (a.mantissa < 0i64) != (b.mantissa < 0i64)
+    let na: FixDecimal = a.normalize()
+    let nb: FixDecimal = b.normalize()
+    let mag_a: u64 = i64_abs_u64(na.mantissa)
+    let mag_b: u64 = i64_abs_u64(nb.mantissa)
+    let wide: (u64, u64) = mul_u64_wide(mag_a, mag_b)
+    let hi: u64 = wide.0
+    let lo: u64 = wide.1
+    let sc: u64 = na.scale.to_u64() + nb.scale.to_u64()
+    let limit: u64 = if neg { I64_MIN_MAG_U64 } else { I64_MAX_U64 }
+
+    while sc > 0u64 && (sc > MAX_DECIMAL_SCALE.to_u64() || hi > 0u64 || lo > limit) {
+        let qr: (u64, u64, u64) = div10_u128(hi, lo)
+        if qr.2 != 0u64 { fail .DecimalOverflow }
+        hi = qr.0
+        lo = qr.1
+        sc -= 1u64
+    }
+    if hi > 0u64 || sc > MAX_DECIMAL_SCALE.to_u64() || lo > limit {
+        fail .DecimalOverflow
+    }
+    let m: i64 = signed_from_u64(neg, lo)?
+    FixDecimal { mantissa: m, scale: sc.to_u8() }
+}
+
+impl std.Eq for FixDecimal {
+    @inline
+    fn eq(a: Self, b: Self) -> bool {
+        a.cmp_value(b) is .Equal
+    }
+}
+
+impl std.Ord for FixDecimal {
+    @inline
+    fn cmp(a: Self, b: Self) -> Ordering {
+        a.cmp_value(b)
+    }
+
+    @inline
+    fn unordered(_v: Self) -> bool {
+        false
+    }
+}
+
+impl std.Hash for FixDecimal {
+    @inline @overflow(wrap)
+    fn hash(v: Self) -> u64 {
+        let nv: FixDecimal = v.normalize()
+        let h1: u64 = std.Hash.hash(nv.mantissa)
+        let h2: u64 = std.Hash.hash(nv.scale)
+        h1 ^ (h2 * 1_099_511_628_211u64)
+    }
+}
+
+// --- FIX UTCTimestamp (`YYYYMMDD-HH:MM:SS[.sss[uuu[nnn]]]`) ---
+
+/// Strict FIX `UTCTimestamp` supporting second (`17` B), millisecond (`21` B),
+/// microsecond (`24` B), and nanosecond (`27` B) precisions plus leap seconds (`second == 60`).
+@derive(Copy, Eq, Ord, Show)
+pub struct UtcTimestamp {
+    /// Four-digit Gregorian year (`0000..=9999`).
+    pub year: u16,
+    /// Calendar month (`1..=12`).
+    pub month: u8,
+    /// Calendar day (`1..=days_in_month(year, month)`).
+    pub day: u8,
+    /// UTC hour (`0..=23`).
+    pub hour: u8,
+    /// UTC minute (`0..=59`).
+    pub minute: u8,
+    /// UTC second (`0..=60`, permitting UTC leap second `60`).
+    pub second: u8,
+    /// Sub-second nanoseconds (`0..=999_999_999`).
+    pub nanos: u32,
+    /// Wire fractional precision preserved on formatting (`0`, `3`, `6`, or `9`).
+    pub frac_digits: u8,
+}
+
+/// True iff Gregorian year `y` is a leap year.
+@inline
+pub fn is_leap_year(y: u16) -> bool {
+    let y64: u64 = y.to_u64()
+    ((y64 % 4u64) == 0u64 && (y64 % 100u64) != 0u64) || ((y64 % 400u64) == 0u64)
+}
+
+/// Number of calendar days in `(year, month)` for `month in 1..=12`, else `0`.
+@inline
+pub fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8,
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8,
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 },
+        _ => 0u8,
+    }
+}
+
+priv fn parse_fixed_digits(bytes: [u8], start: u64, count: u64) -> u64 fails { FixError } {
+    let acc: u64 = 0u64
+    for i in 0u64..count {
+        let b: u8 = bytes[start + i]
+        if !is_ascii_digit(b) { fail .InvalidTimestamp { at: start + i } }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    acc
+}
+
+/// Construct a validated `UtcTimestamp`, checking Gregorian calendar bounds and precision (`0|3|6|9`).
+pub fn UtcTimestamp.new(
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    nanos: u32,
+    frac_digits: u8,
+) -> UtcTimestamp fails { FixError } {
+    if year > 9999u16 || month < 1u8 || month > 12u8 { fail .InvalidTimestamp { at: 0u64 } }
+    let max_d: u8 = days_in_month(year, month)
+    if day < 1u8 || day > max_d { fail .InvalidTimestamp { at: 6u64 } }
+    if hour > 23u8 || minute > 59u8 || second > 60u8 { fail .InvalidTimestamp { at: 9u64 } }
+    if nanos >= 1_000_000_000u32 { fail .InvalidTimestamp { at: 18u64 } }
+    if frac_digits != 0u8 && frac_digits != 3u8 && frac_digits != 6u8 && frac_digits != 9u8 {
+        fail .InvalidTimestamp { at: 17u64 }
+    }
+    if frac_digits == 0u8 && nanos != 0u32 { fail .InvalidTimestamp { at: 18u64 } }
+    if frac_digits == 3u8 && (nanos % 1_000_000u32) != 0u32 { fail .InvalidTimestamp { at: 18u64 } }
+    if frac_digits == 6u8 && (nanos % 1_000u32) != 0u32 { fail .InvalidTimestamp { at: 18u64 } }
+    UtcTimestamp { year, month, day, hour, minute, second, nanos, frac_digits }
+}
+
+/// Parse a strict FIX `UTCTimestamp` (`YYYYMMDD-HH:MM:SS[.sss[uuu[nnn]]]`) with zero allocations.
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn UtcTimestamp.parse_bytes(bytes: [u8]) -> UtcTimestamp fails { FixError } {
+    let n: u64 = bytes.len()
+    let frac_digits: u8 = if n == 17u64 {
+        0u8
+    } else if n == 21u64 {
+        3u8
+    } else if n == 24u64 {
+        6u8
+    } else if n == 27u64 {
+        9u8
+    } else {
+        fail .InvalidTimestamp { at: 0u64 }
+    }
+
+    if bytes[8u64] != 45u8 { fail .InvalidTimestamp { at: 8u64 } }
+    if bytes[11u64] != 58u8 { fail .InvalidTimestamp { at: 11u64 } }
+    if bytes[14u64] != 58u8 { fail .InvalidTimestamp { at: 14u64 } }
+    if frac_digits > 0u8 && bytes[17u64] != 46u8 { fail .InvalidTimestamp { at: 17u64 } }
+
+    let year: u16 = parse_fixed_digits(bytes, 0u64, 4u64)?.to_u16()
+    let month: u8 = parse_fixed_digits(bytes, 4u64, 2u64)?.to_u8()
+    let day: u8 = parse_fixed_digits(bytes, 6u64, 2u64)?.to_u8()
+    let hour: u8 = parse_fixed_digits(bytes, 9u64, 2u64)?.to_u8()
+    let minute: u8 = parse_fixed_digits(bytes, 12u64, 2u64)?.to_u8()
+    let second: u8 = parse_fixed_digits(bytes, 15u64, 2u64)?.to_u8()
+
+    if month < 1u8 || month > 12u8 { fail .InvalidTimestamp { at: 4u64 } }
+    let max_d: u8 = days_in_month(year, month)
+    if day < 1u8 || day > max_d { fail .InvalidTimestamp { at: 6u64 } }
+    if hour > 23u8 { fail .InvalidTimestamp { at: 9u64 } }
+    if minute > 59u8 { fail .InvalidTimestamp { at: 12u64 } }
+    if second > 60u8 { fail .InvalidTimestamp { at: 15u64 } }
+
+    let nanos: u32 = if frac_digits == 0u8 {
+        0u32
+    } else if frac_digits == 3u8 {
+        (parse_fixed_digits(bytes, 18u64, 3u64)? * 1_000_000u64).to_u32()
+    } else if frac_digits == 6u8 {
+        (parse_fixed_digits(bytes, 18u64, 6u64)? * 1_000u64).to_u32()
+    } else {
+        parse_fixed_digits(bytes, 18u64, 9u64)?.to_u32()
+    }
+
+    UtcTimestamp { year, month, day, hour, minute, second, nanos, frac_digits }
+}
+
+/// Parse a strict FIX `UTCTimestamp` from a `str`.
+pub fn UtcTimestamp.parse(s: str) -> UtcTimestamp fails { FixError } {
+    UtcTimestamp.parse_bytes(s)?
+}
+
+/// Zero-allocation validator returning `true` iff `bytes` is a valid FIX `UTCTimestamp`.
+pub fn is_valid_utc_timestamp(bytes: [u8]) -> bool {
+    (try UtcTimestamp.parse_bytes(bytes)).is_ok()
+}
+
+priv fn push_padded_digits(mut out: std.bytes.Bytes, val: u64, width: u64) {
+    let buf: [u8; 9] = [48u8; 9]
+    let rem: u64 = val
+    let i: u64 = width
+    while i > 0u64 {
+        i -= 1u64
+        buf[i] = (48u64 + (rem % 10u64)).to_u8()
+        rem = rem / 10u64
+    }
+    out.push_bytes(buf[0u64..width])
+}
+
+/// Write `ts` into `out` in canonical FIX `UTCTimestamp` wire format.
+pub fn UtcTimestamp.write_bytes(ts: UtcTimestamp, mut out: std.bytes.Bytes) {
+    push_padded_digits(mut out, ts.year.to_u64(), 4u64)
+    push_padded_digits(mut out, ts.month.to_u64(), 2u64)
+    push_padded_digits(mut out, ts.day.to_u64(), 2u64)
+    out.push_byte(45u8)
+    push_padded_digits(mut out, ts.hour.to_u64(), 2u64)
+    out.push_byte(58u8)
+    push_padded_digits(mut out, ts.minute.to_u64(), 2u64)
+    out.push_byte(58u8)
+    push_padded_digits(mut out, ts.second.to_u64(), 2u64)
+    if ts.frac_digits == 3u8 {
+        out.push_byte(46u8)
+        push_padded_digits(mut out, (ts.nanos / 1_000_000u32).to_u64(), 3u64)
+    } else if ts.frac_digits == 6u8 {
+        out.push_byte(46u8)
+        push_padded_digits(mut out, (ts.nanos / 1_000u32).to_u64(), 6u64)
+    } else if ts.frac_digits == 9u8 {
+        out.push_byte(46u8)
+        push_padded_digits(mut out, ts.nanos.to_u64(), 9u64)
+    }
+}
+
+/// Format `ts` as canonical FIX `UTCTimestamp` wire text.
+pub fn UtcTimestamp.format(ts: UtcTimestamp) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(27u64)
+    ts.write_bytes(mut out)
+    out.to_str() ?? ""
+}

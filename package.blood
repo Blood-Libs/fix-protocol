@@ -1,0 +1,11 @@
+/// Pure Blood FIX TagValue wire protocol (FIX 4.2, FIX 4.4, FIX 5.0 SP2, FIXT.1.1)
+/// zero-allocation frame validator, TCP stream framer, raw-data-aware parser,
+/// zero-copy field view, repeating groups, exact financial decimal, UTC timestamp,
+/// standard FIX dictionary, canonical builder, and RFC 8259 JSON bridge.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies, freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "fix_protocol"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

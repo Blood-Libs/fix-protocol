@@ -1,0 +1,455 @@
+/// Canonical FIX TagValue encoder (`FixBuilder`), human-readable pipe formatter (`to_pretty_str`),
+/// and RFC 8259 JSON bridge (`to_json`, `to_json_raw`, `to_json_with_names`) over `std.json.Writer`.
+namespace fix_protocol
+
+priv const HEX_LOWER: [u8; 16] = [
+    48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8,
+    56u8, 57u8, 97u8, 98u8, 99u8, 100u8, 101u8, 102u8,
+]
+
+priv struct BuilderField {
+    priv tag: u32,
+    priv value: Vec<u8>,
+    priv is_raw_data: bool,
+}
+
+/// Fluent canonical FIX TagValue message builder.
+///
+/// Automatically frames messages with `8=BeginString`, computed `9=BodyLength`, `35=MsgType`,
+/// body fields / raw-data pairs / repeating groups, and computed 3-digit zero-padded `10=CheckSum`.
+pub struct FixBuilder {
+    priv begin_string: str,
+    priv msg_type: str,
+    priv fields: Vec<BuilderField>,
+    priv pending_error: Option<FixError>,
+}
+
+/// Create a new `FixBuilder` targeting protocol `begin_string` (e.g. `"FIX.4.4"`, `"FIXT.1.1"`)
+/// and message type `msg_type` (e.g. `"A"`, `"0"`, `"D"`, `"8"`, `"W"`).
+pub fn FixBuilder.new(begin_string: str, msg_type: str) -> FixBuilder {
+    FixBuilder {
+        begin_string: begin_string.clone(),
+        msg_type: msg_type.clone(),
+        fields: Vec.new<BuilderField>(),
+        pending_error: .None,
+    }
+}
+
+priv fn is_reserved_framing_tag(tag: u32) -> bool {
+    tag == 0u32
+        || tag == TAG_BEGIN_STRING
+        || tag == TAG_BODY_LENGTH
+        || tag == TAG_MSG_TYPE
+        || tag == TAG_CHECKSUM
+}
+
+priv fn slice_contains_soh(bytes: [u8]) -> bool {
+    for i in 0u64..bytes.len() {
+        if bytes[i] == SOH { return true }
+    }
+    false
+}
+
+priv fn FixBuilder.record_error(mut b: FixBuilder, err: FixError) {
+    if b.pending_error.is_none() {
+        b.pending_error = .Some(err)
+    }
+}
+
+/// Append a standard (non-raw-data) field in place.
+pub fn FixBuilder.push_bytes(mut b: FixBuilder, tag: u32, val: [u8]) {
+    if is_reserved_framing_tag(tag) || val.len() == 0u64 || slice_contains_soh(val) {
+        b.record_error(.InvalidBuilderField { tag })
+        return
+    }
+    b.fields.push(BuilderField { tag, value: val.to_vec(), is_raw_data: false })
+}
+
+/// Append a UTF-8 string field in place.
+pub fn FixBuilder.push_str(mut b: FixBuilder, tag: u32, val: str) {
+    b.push_bytes(tag, val)
+}
+
+/// Append a signed 64-bit integer field in place.
+pub fn FixBuilder.push_i64(mut b: FixBuilder, tag: u32, val: i64) {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    buf.push_i64(val)
+    b.push_bytes(tag, buf.view_of())
+}
+
+/// Append an unsigned 64-bit integer field in place.
+pub fn FixBuilder.push_u64(mut b: FixBuilder, tag: u32, val: u64) {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    buf.push_u64(val)
+    b.push_bytes(tag, buf.view_of())
+}
+
+/// Append a FIX boolean (`"Y"` / `"N"`) field in place.
+pub fn FixBuilder.push_bool(mut b: FixBuilder, tag: u32, val: bool) {
+    let raw: [u8; 1] = [if val { 89u8 } else { 78u8 }]
+    b.push_bytes(tag, raw)
+}
+
+/// Append a single-byte FIX `char` field in place.
+pub fn FixBuilder.push_char(mut b: FixBuilder, tag: u32, ch: u8) {
+    let raw: [u8; 1] = [ch]
+    b.push_bytes(tag, raw)
+}
+
+/// Append an exact financial `FixDecimal` field in place.
+pub fn FixBuilder.push_decimal(mut b: FixBuilder, tag: u32, val: FixDecimal) {
+    if val.scale > MAX_DECIMAL_SCALE {
+        b.record_error(.DecimalOverflow)
+        return
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    val.write_bytes(mut buf)
+    b.push_bytes(tag, buf.view_of())
+}
+
+/// Append a FIX `UtcTimestamp` field in place.
+pub fn FixBuilder.push_utc_timestamp(mut b: FixBuilder, tag: u32, ts: UtcTimestamp) {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(27u64)
+    ts.write_bytes(mut buf)
+    b.push_bytes(tag, buf.view_of())
+}
+
+/// Append a FIX raw-data pair (`len_tag=<data.len()>\x01` followed immediately by `data_tag=<data>\x01`)
+/// in place. Arbitrary binary bytes — including embedded `0x01` SOH bytes — are preserved verbatim.
+pub fn FixBuilder.push_raw_data(mut b: FixBuilder, len_tag: u32, data_tag: u32, data: [u8]) {
+    if is_reserved_framing_tag(len_tag) || is_reserved_framing_tag(data_tag) || len_tag == data_tag {
+        b.record_error(.InvalidBuilderField { tag: len_tag })
+        return
+    }
+    let len_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    len_buf.push_u64(data.len())
+    b.fields.push(BuilderField { tag: len_tag, value: len_buf.into_vec(), is_raw_data: false })
+    b.fields.push(BuilderField { tag: data_tag, value: data.to_vec(), is_raw_data: true })
+}
+
+/// Append a repeating group (and any nested repeating groups) in place.
+pub fn FixBuilder.push_group(mut b: FixBuilder, spec: GroupSpec, entries: Vec<GroupEntry>) {
+    b.push_u64(spec.count_tag, entries.len())
+    for i in 0u64..entries.len() {
+        if entries.get_view(i) is .Some(entry) {
+            if entry.fields.is_empty() {
+                b.record_error(.MissingGroupDelimiter {
+                    count_tag: spec.count_tag,
+                    expected_tag: spec.delimiter_tag,
+                    found_tag: 0u32,
+                })
+                return
+            }
+            let first_tag: u32 = entry.fields[0u64].tag
+            if first_tag != spec.delimiter_tag {
+                b.record_error(.MissingGroupDelimiter {
+                    count_tag: spec.count_tag,
+                    expected_tag: spec.delimiter_tag,
+                    found_tag: first_tag,
+                })
+                return
+            }
+            let seen_tags: Vec<u32> = Vec.new<u32>()
+            let pending_raw: u32 = 0u32
+            for j in 0u64..entry.fields.len() {
+                if entry.fields.get_view(j) is .Some(f) {
+                    if u32_vec_contains(seen_tags, f.tag) {
+                        b.record_error(.DuplicateGroupTag { count_tag: spec.count_tag, tag: f.tag })
+                        return
+                    }
+                    seen_tags.push(f.tag)
+                    if pending_raw != 0u32 && f.tag == pending_raw {
+                        b.fields.push(BuilderField {
+                            tag: f.tag,
+                            value: f.value.clone(),
+                            is_raw_data: true,
+                        })
+                        pending_raw = 0u32
+                    } else {
+                        if pending_raw != 0u32 {
+                            b.record_error(.MissingRawDataField { expected_tag: pending_raw, at: 0u64 })
+                            return
+                        }
+                        b.push_bytes(f.tag, f.value.view_of())
+                        if raw_data_tag_for_length(f.tag) is .Some(dt) {
+                            pending_raw = dt
+                        }
+                    }
+                }
+            }
+            if pending_raw != 0u32 {
+                b.record_error(.MissingRawDataField { expected_tag: pending_raw, at: 0u64 })
+                return
+            }
+            // Emit nested groups in order
+            for k in 0u64..entry.nested_groups.len() {
+                if entry.nested_groups.get_view(k) is .Some(ng) {
+                    if find_nested_spec_index(spec.nested, ng.count_tag) is .Some(ns_idx) {
+                        b.push_group(spec.nested[ns_idx], ng.entries)
+                    } else {
+                        b.record_error(.InvalidBuilderField { tag: ng.count_tag })
+                        return
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Fluent Chaining Methods (`move b -> FixBuilder`) ---
+
+/// Fluent setter appending a UTF-8 string field.
+pub fn FixBuilder.set_str(move b: FixBuilder, tag: u32, val: str) -> FixBuilder {
+    b.push_str(tag, val)
+    b
+}
+
+/// Fluent setter appending a raw non-SOH byte field.
+pub fn FixBuilder.set_bytes(move b: FixBuilder, tag: u32, val: [u8]) -> FixBuilder {
+    b.push_bytes(tag, val)
+    b
+}
+
+/// Fluent setter appending a signed 64-bit integer field.
+pub fn FixBuilder.set_i64(move b: FixBuilder, tag: u32, val: i64) -> FixBuilder {
+    b.push_i64(tag, val)
+    b
+}
+
+/// Fluent setter appending an unsigned 64-bit integer field.
+pub fn FixBuilder.set_u64(move b: FixBuilder, tag: u32, val: u64) -> FixBuilder {
+    b.push_u64(tag, val)
+    b
+}
+
+/// Fluent setter appending a FIX boolean (`"Y"` / `"N"`) field.
+pub fn FixBuilder.set_bool(move b: FixBuilder, tag: u32, val: bool) -> FixBuilder {
+    b.push_bool(tag, val)
+    b
+}
+
+/// Fluent setter appending a single-byte FIX `char` field.
+pub fn FixBuilder.set_char(move b: FixBuilder, tag: u32, ch: u8) -> FixBuilder {
+    b.push_char(tag, ch)
+    b
+}
+
+/// Fluent setter appending an exact financial `FixDecimal` field.
+pub fn FixBuilder.set_decimal(move b: FixBuilder, tag: u32, val: FixDecimal) -> FixBuilder {
+    b.push_decimal(tag, val)
+    b
+}
+
+/// Fluent setter appending a FIX `UtcTimestamp` field.
+pub fn FixBuilder.set_utc_timestamp(move b: FixBuilder, tag: u32, ts: UtcTimestamp) -> FixBuilder {
+    b.push_utc_timestamp(tag, ts)
+    b
+}
+
+/// Fluent setter appending a raw binary data pair (`len_tag` + `data_tag`), preserving embedded SOH bytes.
+pub fn FixBuilder.set_raw_data(move b: FixBuilder, len_tag: u32, data_tag: u32, data: [u8]) -> FixBuilder {
+    b.push_raw_data(len_tag, data_tag, data)
+    b
+}
+
+/// Fluent setter appending a repeating group (`spec` + `entries`).
+pub fn FixBuilder.add_group(move b: FixBuilder, spec: GroupSpec, entries: Vec<GroupEntry>) -> FixBuilder {
+    b.push_group(spec, entries)
+    b
+}
+
+// --- Canonical Wire Encoding ---
+
+priv fn validate_builder_header(begin_string: str, msg_type: str) fails { FixError } {
+    let bs: [u8] = begin_string
+    if bs.len() < 4u64 || bs.len() > MAX_BEGIN_STRING_LEN {
+        fail .InvalidBeginString { at: 0u64 }
+    }
+    if bs[0u64] != 70u8 || bs[1u64] != 73u8 || bs[2u64] != 88u8 {
+        fail .InvalidBeginString { at: 0u64 }
+    }
+    for i in 0u64..bs.len() {
+        if !is_header_token_byte(bs[i]) { fail .InvalidBeginString { at: i } }
+    }
+    let mt: [u8] = msg_type
+    if mt.len() == 0u64 { fail .InvalidMsgType { at: 0u64 } }
+    for i in 0u64..mt.len() {
+        if !is_header_token_byte(mt[i]) { fail .InvalidMsgType { at: i } }
+    }
+}
+
+priv fn push_checksum_trailer(mut out: std.bytes.Bytes, cs: u8) {
+    let c: u64 = cs.to_u64()
+    out.push_byte(49u8) // '1'
+    out.push_byte(48u8) // '0'
+    out.push_byte(61u8) // '='
+    out.push_byte((48u64 + (c / 100u64)).to_u8())
+    out.push_byte((48u64 + ((c / 10u64) % 10u64)).to_u8())
+    out.push_byte((48u64 + (c % 10u64)).to_u8())
+    out.push_byte(SOH)
+}
+
+/// Serialize `b` into canonical, checksum-verified FIX wire bytes (`8=...9=...35=...10=NNN\x01`).
+pub fn FixBuilder.build(b: FixBuilder) -> Vec<u8> fails { FixError } {
+    if b.pending_error is .Some(err) { fail err }
+    validate_builder_header(b.begin_string, b.msg_type)?
+
+    // 1. Serialize body (`35=MsgType\x01` + all user fields)
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    body.push_str("35=")
+    body.push_str(b.msg_type)
+    body.push_byte(SOH)
+
+    for i in 0u64..b.fields.len() {
+        if b.fields.get_view(i) is .Some(f) {
+            if !f.is_raw_data {
+                if f.value.is_empty() || slice_contains_soh(f.value.view_of()) {
+                    fail .InvalidBuilderField { tag: f.tag }
+                }
+            }
+            body.push_u64(f.tag.to_u64())
+            body.push_byte(61u8)
+            body.push_bytes(f.value.view_of())
+            body.push_byte(SOH)
+        }
+    }
+
+    // 2. Assemble frame (`8=...` + `9=<body_len>` + body + `10=NNN\x01`)
+    let body_len: u64 = body.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body_len + 48u64)
+    out.push_str("8=")
+    out.push_str(b.begin_string)
+    out.push_byte(SOH)
+    out.push_str("9=")
+    out.push_u64(body_len)
+    out.push_byte(SOH)
+    out.push_bytes(body.view_of())
+
+    let cs: u8 = compute_checksum(out.view_of())
+    push_checksum_trailer(mut out, cs)
+    out.into_vec()
+}
+
+/// Alias for `FixBuilder.build` returning owned FIX wire bytes.
+@inline
+pub fn FixBuilder.build_bytes(b: FixBuilder) -> Vec<u8> fails { FixError } {
+    b.build()?
+}
+
+/// Build canonical FIX wire bytes and return the corresponding parsed `FixMessage`
+/// (with computed `9=BodyLength` and `10=CheckSum` fields populated).
+pub fn FixBuilder.build_message(b: FixBuilder) -> FixMessage fails { FixError } {
+    let wire: Vec<u8> = b.build()?
+    parse_fix(wire.view_of())?
+}
+
+// --- Human-Readable Display & RFC 8259 JSON Bridge ---
+
+priv fn encode_hex_lower(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for i in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(HEX_LOWER[(b >> 4u8).to_u64()])
+        out.push_byte(HEX_LOWER[(b & 15u8).to_u64()])
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_pretty_value(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let has_ctrl: bool = for i in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        if b < 32u8 || b == 127u8 { break true }
+    } else {
+        false
+    }
+    if !has_ctrl && std.bytes.is_valid_utf8(bytes) {
+        out.push_bytes(bytes)
+        return
+    }
+    for i in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        if b >= 32u8 && b <= 126u8 && b != 92u8 {
+            out.push_byte(b)
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else {
+            out.push_str("\\x")
+            out.push_byte(HEX_LOWER[(b >> 4u8).to_u64()])
+            out.push_byte(HEX_LOWER[(b & 15u8).to_u64()])
+        }
+    }
+}
+
+/// Format a `FixMessage` as human-readable pipe-delimited FIX text (`8=FIX.4.4|9=...|10=...|`).
+/// Embedded SOH (`0x01`), control characters, or binary bytes inside raw-data payloads are
+/// rendered cleanly as `\xHH` escapes so field boundaries remain unambiguous.
+pub fn to_pretty_str(msg: FixMessage) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(msg.fields.len() * 16u64)
+    for i in 0u64..msg.fields.len() {
+        if msg.fields.get_view(i) is .Some(f) {
+            out.push_u64(f.tag.to_u64())
+            out.push_byte(61u8)
+            push_pretty_value(mut out, f.value.view_of())
+            out.push_byte(PIPE)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Serialize `msg` to compact RFC 8259 JSON via `std.json.Writer`.
+///
+/// When `include_names` is `true`, enriches `msg_type_name` and each field's `name` using
+/// the standard FIX dictionary (`msg_type_name` / `tag_name`). Non-UTF-8 binary raw-data fields
+/// are encoded losslessly as `"value": null, "value_hex": "<hex>"`.
+pub fn to_json_with_names(msg: FixMessage, include_names: bool) -> str {
+    let w: std.json.Writer = std.json.Writer.with_capacity(256u64)
+    w.begin_object()
+    w.field_str("begin_string", msg.begin_string)
+    w.field_str("msg_type", msg.msg_type)
+    if include_names {
+        if msg_type_name(msg.msg_type) is .Some(mname) {
+            w.field_str("msg_type_name", mname)
+        } else {
+            w.field_null("msg_type_name")
+        }
+    }
+    w.key("fields")
+    w.begin_array()
+    for i in 0u64..msg.fields.len() {
+        if msg.fields.get_view(i) is .Some(f) {
+            w.begin_object()
+            w.field_u64("tag", f.tag.to_u64())
+            if include_names {
+                if tag_name(f.tag) is .Some(tname) {
+                    w.field_str("name", tname)
+                } else {
+                    w.field_null("name")
+                }
+            }
+            let raw: [u8] = f.value.view_of()
+            if std.bytes.is_valid_utf8(raw) {
+                let s: str = std.text.from_utf8_slice(raw) ?? ""
+                w.field_str("value", s)
+            } else {
+                w.field_null("value")
+                w.field_str("value_hex", encode_hex_lower(raw))
+            }
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+/// Serialize `msg` to compact RFC 8259 JSON enriched with standard FIX dictionary tag and message names.
+@inline
+pub fn to_json(msg: FixMessage) -> str {
+    to_json_with_names(msg, true)
+}
+
+/// Serialize `msg` to compact RFC 8259 JSON without dictionary name enrichment (tags & values only).
+@inline
+pub fn to_json_raw(msg: FixMessage) -> str {
+    to_json_with_names(msg, false)
+}

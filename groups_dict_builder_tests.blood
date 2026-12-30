@@ -1,0 +1,395 @@
+/// Tests for FIX Repeating Groups (flat & nested presets + error cases), Standard FIX Dictionary,
+/// Exact Financial Decimal (`FixDecimal`), strict `UtcTimestamp`, `FixBuilder`, pretty display,
+/// and RFC 8259 JSON export (`to_json`, `to_json_raw`).
+namespace fix_protocol
+
+test "repeating groups: MarketDataSnapshotFullRefresh (35=W) with NoMDEntries (268=3)" {
+    let e0: GroupEntry = GroupEntry.new()
+        .set_char(TAG_MD_ENTRY_TYPE, 48u8) // Bid
+        .set_decimal(TAG_MD_ENTRY_PX, FixDecimal.parse("189.4000")?)
+        .set_decimal(TAG_MD_ENTRY_SIZE, FixDecimal.parse("500")?)
+        .set_u64(TAG_NUMBER_OF_ORDERS, 4u64)
+    let e1: GroupEntry = GroupEntry.new()
+        .set_char(TAG_MD_ENTRY_TYPE, 49u8) // Offer
+        .set_decimal(TAG_MD_ENTRY_PX, FixDecimal.parse("189.4200")?)
+        .set_decimal(TAG_MD_ENTRY_SIZE, FixDecimal.parse("300")?)
+        .set_u64(TAG_NUMBER_OF_ORDERS, 2u64)
+    let e2: GroupEntry = GroupEntry.new()
+        .set_char(TAG_MD_ENTRY_TYPE, 50u8) // Trade
+        .set_decimal(TAG_MD_ENTRY_PX, FixDecimal.parse("189.4100")?)
+        .set_decimal(TAG_MD_ENTRY_SIZE, FixDecimal.parse("150")?)
+
+    let md_spec: GroupSpec = group_no_md_entries()
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SENDER_COMP_ID, "MDFEED")
+        .set_str(TAG_TARGET_COMP_ID, "QUANT")
+        .set_u64(TAG_MSG_SEQ_NUM, 9001u64)
+        .set_str(TAG_MD_REQ_ID, "REQ-AAPL-1")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .add_group(md_spec, [e0, e1, e2])
+        .build()?
+
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert msg.msg_type == "W"
+    assert msg.get_u64(TAG_NO_MD_ENTRIES)? == .Some(3u64)
+
+    let entries: Vec<GroupEntry> = parse_group(msg, group_no_md_entries())?
+    assert entries.len() == 3u64
+    assert entries[0u64].get_char(TAG_MD_ENTRY_TYPE)? == .Some(48u8)
+    assert entries[0u64].get_decimal_scaled(TAG_MD_ENTRY_PX)? == .Some(FixDecimal.parse("189.40")?)
+    assert entries[0u64].get_decimal_scaled(TAG_MD_ENTRY_SIZE)? == .Some(FixDecimal.parse("500")?)
+    assert entries[0u64].get_u64(TAG_NUMBER_OF_ORDERS)? == .Some(4u64)
+
+    assert entries[1u64].get_char(TAG_MD_ENTRY_TYPE)? == .Some(49u8)
+    assert entries[1u64].get_decimal_scaled(TAG_MD_ENTRY_PX)? == .Some(FixDecimal.parse("189.42")?)
+    assert entries[1u64].get_u64(TAG_NUMBER_OF_ORDERS)? == .Some(2u64)
+
+    assert entries[2u64].get_char(TAG_MD_ENTRY_TYPE)? == .Some(50u8)
+    assert entries[2u64].get_decimal_scaled(TAG_MD_ENTRY_PX)? == .Some(FixDecimal.parse("189.41")?)
+    assert entries[2u64].get_u64(TAG_NUMBER_OF_ORDERS)? == .None
+}
+
+test "repeating groups: nested NoPartyIDs (453 -> 802), NoLegs (555), and nested NoAllocs (78 -> 539)" {
+    // Nested PartySubIDs inside PartyIDs
+    let sub1: GroupEntry = GroupEntry.new()
+        .set_str(TAG_PARTY_SUB_ID, "DESK-NY")
+        .set_u64(TAG_PARTY_SUB_ID_TYPE, 1u64)
+    let sub2: GroupEntry = GroupEntry.new()
+        .set_str(TAG_PARTY_SUB_ID, "TRADER-42")
+        .set_u64(TAG_PARTY_SUB_ID_TYPE, 2u64)
+
+    let party1: GroupEntry = GroupEntry.new()
+        .set_str(TAG_PARTY_ID, "FIRM_A")
+        .set_char(TAG_PARTY_ID_SOURCE, 68u8) // 'D' Proprietary
+        .set_u64(TAG_PARTY_ROLE, 1u64) // Executing Firm
+        .add_nested(TAG_NO_PARTY_SUB_IDS, [sub1, sub2])
+    let party2: GroupEntry = GroupEntry.new()
+        .set_str(TAG_PARTY_ID, "CLR_B")
+        .set_char(TAG_PARTY_ID_SOURCE, 68u8)
+        .set_u64(TAG_PARTY_ROLE, 4u64) // Clearing Firm
+
+    // Multileg group
+    let leg1: GroupEntry = GroupEntry.new()
+        .set_str(TAG_LEG_SYMBOL, "AAPL 261218C00200000")
+        .set_char(TAG_LEG_SIDE, 49u8)
+        .set_decimal(TAG_LEG_RATIO_QTY, FixDecimal.parse("1")?)
+        .set_decimal(TAG_LEG_PRICE, FixDecimal.parse("4.25")?)
+    let leg2: GroupEntry = GroupEntry.new()
+        .set_str(TAG_LEG_SYMBOL, "AAPL 261218C00210000")
+        .set_char(TAG_LEG_SIDE, 50u8)
+        .set_decimal(TAG_LEG_RATIO_QTY, FixDecimal.parse("1")?)
+        .set_decimal(TAG_LEG_PRICE, FixDecimal.parse("2.10")?)
+
+    // Allocations with nested NestedPartyIDs (78 -> 539)
+    let np1: GroupEntry = GroupEntry.new()
+        .set_str(TAG_NESTED_PARTY_ID, "CUSTODIAN-1")
+        .set_char(TAG_NESTED_PARTY_ID_SOURCE, 68u8)
+        .set_u64(TAG_NESTED_PARTY_ROLE, 28u64)
+    let alloc1: GroupEntry = GroupEntry.new()
+        .set_str(TAG_ALLOC_ACCOUNT, "FUND-ALPHA")
+        .set_decimal(TAG_ALLOC_QTY, FixDecimal.parse("60")?)
+        .add_nested(TAG_NO_NESTED_PARTY_IDS, [np1])
+    let alloc2: GroupEntry = GroupEntry.new()
+        .set_str(TAG_ALLOC_ACCOUNT, "FUND-BETA")
+        .set_decimal(TAG_ALLOC_QTY, FixDecimal.parse("40")?)
+
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "AB")
+        .set_str(TAG_CL_ORD_ID, "ML-1")
+        .add_group(group_no_party_ids(), [party1, party2])
+        .add_group(group_no_legs(), [leg1, leg2])
+        .add_group(group_no_allocs(), [alloc1, alloc2])
+        .set_str(TAG_TEXT, "SPREAD_ORDER")
+        .build()?
+
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert msg.get_str(TAG_TEXT)? == .Some("SPREAD_ORDER")
+
+    let parties: Vec<GroupEntry> = parse_group(msg, group_no_party_ids())?
+    assert parties.len() == 2u64
+    assert parties[0u64].get_str(TAG_PARTY_ID)? == .Some("FIRM_A")
+    let subs: Vec<GroupEntry> = parties[0u64].get_nested(TAG_NO_PARTY_SUB_IDS) ?? Vec.new<GroupEntry>()
+    assert subs.len() == 2u64
+    assert subs[0u64].get_str(TAG_PARTY_SUB_ID)? == .Some("DESK-NY")
+    assert subs[1u64].get_str(TAG_PARTY_SUB_ID)? == .Some("TRADER-42")
+    assert parties[1u64].get_str(TAG_PARTY_ID)? == .Some("CLR_B")
+    assert parties[1u64].get_nested(TAG_NO_PARTY_SUB_IDS).is_none()
+
+    let legs: Vec<GroupEntry> = parse_group(msg, group_no_legs())?
+    assert legs.len() == 2u64
+    assert legs[0u64].get_str(TAG_LEG_SYMBOL)? == .Some("AAPL 261218C00200000")
+    assert legs[1u64].get_decimal_scaled(TAG_LEG_PRICE)? == .Some(FixDecimal.parse("2.10")?)
+
+    let allocs: Vec<GroupEntry> = parse_group(msg, group_no_allocs())?
+    assert allocs.len() == 2u64
+    assert allocs[0u64].get_str(TAG_ALLOC_ACCOUNT)? == .Some("FUND-ALPHA")
+    let nps: Vec<GroupEntry> = allocs[0u64].get_nested(TAG_NO_NESTED_PARTY_IDS) ?? Vec.new<GroupEntry>()
+    assert nps.len() == 1u64
+    assert nps[0u64].get_str(TAG_NESTED_PARTY_ID)? == .Some("CUSTODIAN-1")
+    assert allocs[1u64].get_decimal_scaled(TAG_ALLOC_QTY)? == .Some(FixDecimal.parse("40")?)
+}
+
+test "repeating groups: rejection cases (count mismatch, missing delimiter, duplicate tag, zero/absent)" {
+    // Absent group returns empty Vec
+    let plain: FixMessage = FixBuilder.new("FIX.4.4", "0").build_message()?
+    assert parse_group(plain, group_no_md_entries())?.is_empty()
+
+    // Count = 0 returns empty Vec
+    let zero_grp: FixMessage = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_u64(TAG_NO_MD_ENTRIES, 0u64)
+        .build_message()?
+    assert parse_group(zero_grp, group_no_md_entries())?.is_empty()
+
+    // Count = 3 but only 2 entries present
+    let under_cnt: FixMessage = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_u64(TAG_NO_MD_ENTRIES, 3u64)
+        .set_char(TAG_MD_ENTRY_TYPE, 48u8)
+        .set_str(TAG_MD_ENTRY_PX, "100.00")
+        .set_char(TAG_MD_ENTRY_TYPE, 49u8)
+        .set_str(TAG_MD_ENTRY_PX, "100.05")
+        .build_message()?
+    assert (try parse_group(under_cnt, group_no_md_entries()))
+        == .Err(.InvalidGroupCount { count_tag: 268u32, declared: 3u64, actual: 2u64 })
+
+    // Count = 1 but 2 entries present
+    let over_cnt: FixMessage = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_u64(TAG_NO_MD_ENTRIES, 1u64)
+        .set_char(TAG_MD_ENTRY_TYPE, 48u8)
+        .set_char(TAG_MD_ENTRY_TYPE, 49u8)
+        .build_message()?
+    assert (try parse_group(over_cnt, group_no_md_entries()))
+        == .Err(.InvalidGroupCount { count_tag: 268u32, declared: 1u64, actual: 2u64 })
+
+    // Missing delimiter tag (starts with 270 instead of 269)
+    let no_delim: FixMessage = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_u64(TAG_NO_MD_ENTRIES, 1u64)
+        .set_str(TAG_MD_ENTRY_PX, "100.00")
+        .build_message()?
+    assert (try parse_group(no_delim, group_no_md_entries()))
+        == .Err(.MissingGroupDelimiter { count_tag: 268u32, expected_tag: 269u32, found_tag: 270u32 })
+
+    // Duplicate tag (270 appears twice inside the same entry)
+    let dup_tag: FixMessage = FixBuilder.new("FIX.4.4", "W")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_u64(TAG_NO_MD_ENTRIES, 1u64)
+        .set_char(TAG_MD_ENTRY_TYPE, 48u8)
+        .set_str(TAG_MD_ENTRY_PX, "100.00")
+        .set_str(TAG_MD_ENTRY_PX, "100.05")
+        .build_message()?
+    assert (try parse_group(dup_tag, group_no_md_entries()))
+        == .Err(.DuplicateGroupTag { count_tag: 268u32, tag: 270u32 })
+}
+
+test "FixDecimal: exact parsing, formatting, arithmetic, comparisons, and overflow guards" {
+    let p1: FixDecimal = FixDecimal.parse("123.4500")?
+    assert p1.mantissa == 1234500i64
+    assert p1.scale == 4u8
+    assert p1.format() == "123.4500"
+
+    let p2: FixDecimal = FixDecimal.parse("-0.0025")?
+    assert p2.mantissa == -25i64
+    assert p2.scale == 4u8
+    assert p2.format() == "-0.0025"
+
+    // Exact decimal arithmetic with zero IEEE-754 drift (`0.1 + 0.2 == 0.3`)
+    let d01: FixDecimal = FixDecimal.parse("0.1")?
+    let d02: FixDecimal = FixDecimal.parse("0.2")?
+    let d03: FixDecimal = FixDecimal.parse("0.3")?
+    assert d01.add(d02)? == d03
+    assert d01.add(d02)?.format() == "0.3"
+    assert d03.sub(d01)? == d02
+    assert p1.add(p2)?.format() == "123.4475"
+    assert p1.sub(p2)?.format() == "123.4525"
+
+    // Exact multiplication by integer quantity and by another FixDecimal
+    let notional: FixDecimal = p1.mul_qty(1000i64)?
+    assert notional.format() == "123450.0000"
+    assert notional == FixDecimal.parse("123450")?
+    assert p2.mul_qty(-4i64)? == FixDecimal.parse("0.01")?
+    assert FixDecimal.parse("19.99")?.mul(FixDecimal.parse("0.075")?)? == FixDecimal.parse("1.49925")?
+
+    // Scale-invariant equality, ordering, and hash consistency
+    let a: FixDecimal = FixDecimal.parse("123.45")?
+    assert a == p1
+    assert !a.same_repr(p1)
+    assert std.Hash.hash(a) == std.Hash.hash(p1)
+    assert p2 < FixDecimal.zero()
+    assert FixDecimal.zero() < a
+    assert FixDecimal.parse("-0.00")? == FixDecimal.zero()
+    assert p1.normalize().format() == "123.45"
+    assert FixDecimal.parse("1.235")?.round_to(2u8)?.format() == "1.24"
+    assert FixDecimal.parse("-1.235")?.round_to(2u8)?.format() == "-1.24"
+
+    // Extreme i64::MIN boundary (must not trap!)
+    let min_d: FixDecimal = FixDecimal.parse("-9223372036854775808")?
+    assert min_d.format() == "-9223372036854775808"
+    assert (try min_d.neg()) == .Err(.DecimalOverflow)
+    assert (try min_d.abs()) == .Err(.DecimalOverflow)
+    assert (try FixDecimal.parse("9223372036854775808")) == .Err(.DecimalOverflow)
+
+    // Invalid decimal syntax (scientific notation, multiple dots, blank, sign-only)
+    assert (try FixDecimal.parse("")) is .Err(.InvalidDecimal { .. })
+    assert (try FixDecimal.parse("-")) is .Err(.InvalidDecimal { .. })
+    assert (try FixDecimal.parse(".")) is .Err(.InvalidDecimal { .. })
+    assert (try FixDecimal.parse("1.2.3")) is .Err(.InvalidDecimal { .. })
+    assert (try FixDecimal.parse("1e5")) is .Err(.InvalidDecimal { .. })
+    assert (try FixDecimal.parse(" 12.34")) is .Err(.InvalidDecimal { .. })
+}
+
+test "UtcTimestamp: all 4 FIX precisions, leap years, leap seconds, and calendar rejections" {
+    let t0: UtcTimestamp = UtcTimestamp.parse("20261230-14:30:05")?
+    assert t0.frac_digits == 0u8 && t0.nanos == 0u32 && t0.format() == "20261230-14:30:05"
+
+    let t3: UtcTimestamp = UtcTimestamp.parse("20261230-14:30:05.007")?
+    assert t3.frac_digits == 3u8 && t3.nanos == 7_000_000u32 && t3.format() == "20261230-14:30:05.007"
+
+    let t6: UtcTimestamp = UtcTimestamp.parse("20261230-14:30:05.000456")?
+    assert t6.frac_digits == 6u8 && t6.nanos == 456_000u32 && t6.format() == "20261230-14:30:05.000456"
+
+    let t9: UtcTimestamp = UtcTimestamp.parse("20240229-23:59:60.000000789")?
+    assert t9.year == 2024u16 && t9.month == 2u8 && t9.day == 29u8 && t9.second == 60u8
+    assert t9.format() == "20240229-23:59:60.000000789"
+
+    // Century leap year rule: 2000 is leap, 1900 and 2023 are not
+    assert is_valid_utc_timestamp("20000229-00:00:00")
+    assert !is_valid_utc_timestamp("19000229-00:00:00")
+    assert !is_valid_utc_timestamp("20230229-00:00:00")
+    assert !is_valid_utc_timestamp("20261301-00:00:00")
+    assert !is_valid_utc_timestamp("20260431-00:00:00")
+    assert !is_valid_utc_timestamp("20261230-24:00:00")
+    assert !is_valid_utc_timestamp("20261230-12:60:00")
+    assert !is_valid_utc_timestamp("20261230-12:00:61")
+    assert !is_valid_utc_timestamp("20261230 12:00:00")
+    assert !is_valid_utc_timestamp("20261230-12:00:00.12") // must be 3, 6, or 9 frac digits
+}
+
+test "dictionary, pretty display, builder validation, and RFC 8259 JSON export" {
+    assert tag_name(TAG_BEGIN_STRING) == .Some("BeginString")
+    assert tag_name(TAG_PRICE) == .Some("Price")
+    assert tag_name(TAG_NO_MD_ENTRIES) == .Some("NoMDEntries")
+    assert tag_name(TAG_DEFAULT_APPL_VER_ID) == .Some("DefaultApplVerID")
+    assert tag_name(99999u32) == .None
+
+    assert msg_type_name("0") == .Some("Heartbeat")
+    assert msg_type_name("A") == .Some("Logon")
+    assert msg_type_name("D") == .Some("NewOrderSingle")
+    assert msg_type_name("8") == .Some("ExecutionReport")
+    assert msg_type_name("W") == .Some("MarketDataSnapshotFullRefresh")
+    assert msg_type_name("X") == .Some("MarketDataIncrementalRefresh")
+    assert msg_type_name("ZZ") == .None
+
+    assert side_name(49u8) == .Some("Buy")
+    assert ord_type_name(50u8) == .Some("Limit")
+    assert ord_status_name(50u8) == .Some("Filled")
+    assert time_in_force_name(51u8) == .Some("ImmediateOrCancel")
+    assert md_entry_type_name(48u8) == .Some("Bid")
+
+    // Builder rejects forbidden framing tags, empty values, and raw SOH in normal fields
+    assert (try FixBuilder.new("FIX.4.4", "0").set_str(TAG_CHECKSUM, "000").build())
+        == .Err(.InvalidBuilderField { tag: TAG_CHECKSUM })
+    assert (try FixBuilder.new("FIX.4.4", "0").set_str(TAG_TEXT, "").build())
+        == .Err(.InvalidBuilderField { tag: TAG_TEXT })
+    let soh_bytes: [u8; 3] = [65u8, SOH, 66u8]
+    assert (try FixBuilder.new("FIX.4.4", "0").set_bytes(TAG_TEXT, soh_bytes).build())
+        == .Err(.InvalidBuilderField { tag: TAG_TEXT })
+
+    // Pretty display & JSON export (including binary RawData -> value_hex fallback)
+    let bin: [u8; 4] = [255u8, 1u8, 0u8, 171u8]
+    let msg: FixMessage = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_SYMBOL, "BTCUSD")
+        .set_decimal(TAG_PRICE, FixDecimal.parse("98500.25")?)
+        .set_raw_data(TAG_RAW_DATA_LENGTH, TAG_RAW_DATA, bin)
+        .set_str(9000u32, "CUSTOM_VAL")
+        .build_message()?
+
+    let pretty: str = to_pretty_str(msg)
+    assert pretty.starts_with("8=FIX.4.4|9=")
+    assert pretty.contains("|35=D|55=BTCUSD|44=98500.25|95=4|96=\\xff\\x01\\x00\\xab|9000=CUSTOM_VAL|10=")
+
+    let j_enriched: str = to_json(msg)
+    let dom: std.json.Value = std.json.Value.parse(j_enriched)?
+    assert dom.get("begin_string")?.as_str() == .Some("FIX.4.4")
+    assert dom.get("msg_type")?.as_str() == .Some("D")
+    assert dom.get("msg_type_name")?.as_str() == .Some("NewOrderSingle")
+    assert j_enriched.contains("\"name\":\"Symbol\"")
+    assert j_enriched.contains("\"name\":\"Price\"")
+    assert j_enriched.contains("\"value_hex\":\"ff0100ab\"")
+    assert j_enriched.contains("\"tag\":9000,\"name\":null,\"value\":\"CUSTOM_VAL\"")
+
+    let j_raw: str = to_json_raw(msg)
+    assert std.json.Value.parse(j_raw)?.is_object()
+    assert !j_raw.contains("msg_type_name")
+}
+
+test "repeating groups: MarketDataRequest (35=V) with NoMDEntryTypes (267) + NoRelatedSym (146) and Incremental (35=X)" {
+    let md_req: FixMessage = FixBuilder.new("FIX.4.4", "V")
+        .set_str(TAG_MD_REQ_ID, "SUB-1")
+        .set_char(TAG_SUBSCRIPTION_REQUEST_TYPE, 49u8) // Snapshot + Updates
+        .set_u64(TAG_MARKET_DEPTH, 5u64)
+        .add_group(
+            group_no_md_entry_types(),
+            [
+                GroupEntry.new().set_char(TAG_MD_ENTRY_TYPE, 48u8),
+                GroupEntry.new().set_char(TAG_MD_ENTRY_TYPE, 49u8),
+            ],
+        )
+        .add_group(
+            group_no_related_sym(),
+            [
+                GroupEntry.new().set_str(TAG_SYMBOL, "AAPL").set_str(TAG_CURRENCY, "USD"),
+                GroupEntry.new().set_str(TAG_SYMBOL, "MSFT").set_str(TAG_CURRENCY, "USD"),
+            ],
+        )
+        .build_message()?
+
+    let types: Vec<GroupEntry> = parse_group(md_req, group_no_md_entry_types())?
+    assert types.len() == 2u64
+    assert types[0u64].get_char(TAG_MD_ENTRY_TYPE)? == .Some(48u8)
+    assert types[1u64].get_char(TAG_MD_ENTRY_TYPE)? == .Some(49u8)
+
+    let syms: Vec<GroupEntry> = parse_group(md_req, group_no_related_sym())?
+    assert syms.len() == 2u64
+    assert syms[0u64].get_str(TAG_SYMBOL)? == .Some("AAPL")
+    assert syms[1u64].get_str(TAG_SYMBOL)? == .Some("MSFT")
+
+    // MarketDataIncrementalRefresh (35=X)
+    let inc: FixMessage = FixBuilder.new("FIX.4.4", "X")
+        .add_group(
+            group_no_md_entries(),
+            [
+                GroupEntry.new()
+                    .set_char(TAG_MD_ENTRY_TYPE, 48u8)
+                    .set_char(TAG_MD_UPDATE_ACTION, 49u8) // Change
+                    .set_str(TAG_SYMBOL, "AAPL")
+                    .set_decimal(TAG_MD_ENTRY_PX, FixDecimal.parse("189.41")?)
+                    .set_decimal(TAG_MD_ENTRY_SIZE, FixDecimal.parse("750")?),
+            ],
+        )
+        .build_message()?
+    let updates: Vec<GroupEntry> = parse_group(inc, group_no_md_entries())?
+    assert updates.len() == 1u64
+    assert updates[0u64].get_char(TAG_MD_UPDATE_ACTION)? == .Some(49u8)
+    assert updates[0u64].get_str(TAG_SYMBOL)? == .Some("AAPL")
+}
+
+test "FixDecimal & UtcTimestamp: 128-bit exact multiplication, rescale checks, and UtcTimestamp.new validation" {
+    // Large 64x64 exact multiplication that overflows naive i64*i64 but succeeds after exact trailing-zero reduction
+    let big_px: FixDecimal = FixDecimal.parse("1000000000.00")?
+    let big_qty: FixDecimal = FixDecimal.parse("5000000.00")?
+    assert big_px.mul(big_qty)? == FixDecimal.parse("5000000000000000")?
+
+    // Narrowing rescale rejects loss of non-zero precision
+    let exact: FixDecimal = FixDecimal.parse("12.345")?
+    assert (try exact.rescale(2u8)) == .Err(.DecimalOverflow)
+    assert FixDecimal.parse("12.340")?.rescale(2u8)?.format() == "12.34"
+
+    // Valid & invalid UtcTimestamp.new constructors
+    let ok_ts: UtcTimestamp = UtcTimestamp.new(2026u16, 12u8, 30u8, 22u8, 15u8, 0u8, 500_000_000u32, 3u8)?
+    assert ok_ts.format() == "20261230-22:15:00.500"
+    assert (try UtcTimestamp.new(2023u16, 2u8, 29u8, 0u8, 0u8, 0u8, 0u32, 0u8)) is .Err(.InvalidTimestamp { .. })
+    assert (try UtcTimestamp.new(2026u16, 1u8, 1u8, 0u8, 0u8, 0u8, 123u32, 3u8)) is .Err(.InvalidTimestamp { .. })
+    assert (try UtcTimestamp.new(2026u16, 1u8, 1u8, 0u8, 0u8, 0u8, 0u32, 4u8)) is .Err(.InvalidTimestamp { .. })
+}

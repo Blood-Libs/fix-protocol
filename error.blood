@@ -1,0 +1,111 @@
+/// Error types and wire-delimiter constants for the FIX TagValue protocol
+/// (FIX 4.2, FIX 4.4, FIX 5.0 SP2, and FIXT.1.1).
+namespace fix_protocol
+
+/// ASCII SOH (`0x01`) field delimiter mandated by the FIX TagValue wire specification.
+pub const SOH: u8 = 1u8
+
+/// ASCII pipe (`'|'`, `0x7C`) commonly used for human-readable FIX log display.
+pub const PIPE: u8 = 124u8
+
+/// Errors returned while framing, validating, parsing, decoding, or building FIX TagValue messages.
+@derive(Copy, Eq, Show)
+pub enum FixError {
+    /// Input buffer or string is empty.
+    Empty,
+    /// First field is not tag `8=` (`BeginString`) at byte offset `at`.
+    MissingBeginString { pub at: u64 },
+    /// Malformed or empty `BeginString` value (expected printable `FIX...`) at byte offset `at`.
+    InvalidBeginString { pub at: u64 },
+    /// Second field is not tag `9=` (`BodyLength`) at byte offset `at`.
+    MissingBodyLength { pub at: u64 },
+    /// Malformed, zero, negative, or overflowing `BodyLength` value at byte offset `at`.
+    InvalidBodyLength { pub at: u64 },
+    /// Declared `BodyLength` (tag `9`) does not match the actual byte length between `9=...SOH` and `10=`.
+    BodyLengthMismatch { pub declared: u64, pub actual: u64 },
+    /// Third field (first byte of body) is not tag `35=` (`MsgType`) at byte offset `at`.
+    MissingMsgType { pub at: u64 },
+    /// Malformed or empty `MsgType` value at byte offset `at`.
+    InvalidMsgType { pub at: u64 },
+    /// Expected trailer `10=` (`CheckSum`) immediately at `body_end` (`at`).
+    MissingChecksum { pub at: u64 },
+    /// Trailer `10=NNN\x01` is not 3 zero-padded decimal digits in `000..=255` followed by SOH at `at`.
+    InvalidChecksumFormat { pub at: u64 },
+    /// Trailer `CheckSum` (tag `10`) did not match `(sum(bytes[0..body_end]) % 256)`.
+    /// `expected` is the computed checksum; `actual` is the value carried on the wire.
+    ChecksumMismatch { pub expected: u8, pub actual: u8 },
+    /// Extra bytes appear after the closing `10=NNN\x01` trailer in a single-frame call at `at`.
+    TrailingBytes { pub at: u64 },
+    /// Frame ended before `expected` total bytes were available (`found` bytes present).
+    TruncatedFrame { pub expected: u64, pub found: u64 },
+    /// Malformed, non-numeric, zero, leading-zero, or overflowing FIX tag number at byte offset `at`.
+    InvalidTag { pub at: u64 },
+    /// Expected `'='` (`0x3D`) after tag number at byte offset `at`.
+    MissingEquals { pub at: u64 },
+    /// Expected terminating SOH (`0x01`) delimiter at byte offset `at`.
+    MissingSoh { pub at: u64 },
+    /// Field `tag` carried an empty value (forbidden for standard FIX fields) at byte offset `at`.
+    EmptyValue { pub tag: u32, pub at: u64 },
+    /// Raw data length tag (e.g. `90`, `93`, `95`, `212`, `354`) has an invalid or out-of-bounds length at `at`.
+    InvalidRawDataLength { pub tag: u32, pub at: u64 },
+    /// A raw data length tag was not immediately followed by its paired data tag `expected_tag` at `at`.
+    MissingRawDataField { pub expected_tag: u32, pub at: u64 },
+    /// Field `tag` contains bytes that are not valid UTF-8.
+    InvalidUtf8 { pub tag: u32 },
+    /// Field `tag` could not be parsed as the requested integer type.
+    InvalidInt { pub tag: u32 },
+    /// Field `tag` is not a FIX boolean (`"Y"` or `"N"`).
+    InvalidBool { pub tag: u32 },
+    /// Field `tag` is not a single-byte FIX `char` value.
+    InvalidChar { pub tag: u32 },
+    /// Malformed FIX decimal string (scientific notation, extra dots, non-digits, or scale > 18) at `at`.
+    InvalidDecimal { pub at: u64 },
+    /// Exact `FixDecimal` arithmetic or rescaling overflowed 64-bit signed mantissa or scale limit (`18`).
+    DecimalOverflow,
+    /// Malformed FIX `UTCTimestamp` (`YYYYMMDD-HH:MM:SS[.sss[uuu[nnn]]]`) or invalid calendar date/time at `at`.
+    InvalidTimestamp { pub at: u64 },
+    /// Repeating group `count_tag` declared `declared` entries, but `actual` entries were present.
+    InvalidGroupCount { pub count_tag: u32, pub declared: u64, pub actual: u64 },
+    /// Repeating group `count_tag` entry did not begin with its required delimiter `expected_tag` (found `found_tag`).
+    MissingGroupDelimiter { pub count_tag: u32, pub expected_tag: u32, pub found_tag: u32 },
+    /// Repeating group `count_tag` contained a duplicate field `tag` within the same entry.
+    DuplicateGroupTag { pub count_tag: u32, pub tag: u32 },
+    /// `FixBuilder` rejected a forbidden framing tag (`0`, `8`, `9`, `35`, `10`), empty value, or unescaped SOH in `tag`.
+    InvalidBuilderField { pub tag: u32 },
+}
+
+/// Format a `FixError` as a human-readable diagnostic message.
+pub fn FixError.format(e: FixError) -> str {
+    match e {
+        .Empty => "FIX input is empty",
+        .MissingBeginString { at } => "expected BeginString (tag 8=) at byte offset ${at}",
+        .InvalidBeginString { at } => "invalid BeginString (tag 8) value at byte offset ${at}",
+        .MissingBodyLength { at } => "expected BodyLength (tag 9=) at byte offset ${at}",
+        .InvalidBodyLength { at } => "invalid BodyLength (tag 9) value at byte offset ${at}",
+        .BodyLengthMismatch { declared, actual } => "BodyLength (tag 9) mismatch: declared ${declared} bytes, actual ${actual} bytes",
+        .MissingMsgType { at } => "expected MsgType (tag 35=) as first body field at byte offset ${at}",
+        .InvalidMsgType { at } => "invalid MsgType (tag 35) value at byte offset ${at}",
+        .MissingChecksum { at } => "expected CheckSum trailer (tag 10=) at byte offset ${at}",
+        .InvalidChecksumFormat { at } => "invalid CheckSum trailer format (expected 10=NNN\\x01 with 000..=255) at byte offset ${at}",
+        .ChecksumMismatch { expected, actual } => "CheckSum (tag 10) mismatch: computed ${expected}, wire carried ${actual}",
+        .TrailingBytes { at } => "unexpected trailing bytes after CheckSum trailer at byte offset ${at}",
+        .TruncatedFrame { expected, found } => "truncated FIX frame: expected ${expected} bytes, found ${found}",
+        .InvalidTag { at } => "invalid FIX tag number at byte offset ${at}",
+        .MissingEquals { at } => "expected '=' after FIX tag at byte offset ${at}",
+        .MissingSoh { at } => "expected SOH (0x01) delimiter at byte offset ${at}",
+        .EmptyValue { tag, at } => "empty value for FIX tag ${tag} at byte offset ${at}",
+        .InvalidRawDataLength { tag, at } => "invalid raw data length for FIX tag ${tag} at byte offset ${at}",
+        .MissingRawDataField { expected_tag, at } => "expected paired raw data tag ${expected_tag} at byte offset ${at}",
+        .InvalidUtf8 { tag } => "FIX tag ${tag} does not contain valid UTF-8",
+        .InvalidInt { tag } => "FIX tag ${tag} is not a valid integer",
+        .InvalidBool { tag } => "FIX tag ${tag} is not a valid FIX boolean ('Y' or 'N')",
+        .InvalidChar { tag } => "FIX tag ${tag} is not a single-byte FIX char",
+        .InvalidDecimal { at } => "invalid FIX decimal value at byte offset ${at}",
+        .DecimalOverflow => "exact FixDecimal arithmetic or scaling overflow",
+        .InvalidTimestamp { at } => "invalid FIX UTCTimestamp at byte offset ${at}",
+        .InvalidGroupCount { count_tag, declared, actual } => "repeating group (tag ${count_tag}) count mismatch: declared ${declared}, found ${actual}",
+        .MissingGroupDelimiter { count_tag, expected_tag, found_tag } => "repeating group (tag ${count_tag}) missing delimiter tag ${expected_tag} (found tag ${found_tag})",
+        .DuplicateGroupTag { count_tag, tag } => "duplicate tag ${tag} inside repeating group (tag ${count_tag}) entry",
+        .InvalidBuilderField { tag } => "invalid builder field for FIX tag ${tag}",
+    }
+}

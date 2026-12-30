@@ -1,0 +1,481 @@
+/// FIX Repeating Groups schema (`GroupSpec`), parsed entries (`GroupEntry`, `ParsedGroup`),
+/// strict validator/parser (`parse_group`, `parse_group_at`) with nested group support,
+/// and ready-to-use industry presets (`NoMDEntries 268`, `NoPartyIDs 453`, `NoLegs 555`,
+/// `NoAllocs 78`, `NoPartySubIDs 802`, `NoNestedPartyIDs 539`).
+namespace fix_protocol
+
+/// Schema describing a FIX repeating group and any nested repeating groups inside each entry.
+@derive(Eq, Show)
+pub struct GroupSpec {
+    /// `NumInGroup` count tag (e.g. `268` `NoMDEntries`, `453` `NoPartyIDs`, `555` `NoLegs`, `78` `NoAllocs`).
+    pub count_tag: u32,
+    /// Mandatory first tag of every repeating group entry (e.g. `269`, `448`, `600`, `79`).
+    pub delimiter_tag: u32,
+    /// Tags permitted inside each entry (in addition to `delimiter_tag` and nested group `count_tag`s).
+    pub member_tags: Vec<u32>,
+    /// Nested repeating group schemas allowed inside each entry of this group.
+    pub nested: Vec<GroupSpec>,
+}
+
+/// Construct a flat `GroupSpec` with no nested repeating groups.
+pub fn GroupSpec.new(count_tag: u32, delimiter_tag: u32, move member_tags: Vec<u32>) -> GroupSpec {
+    GroupSpec {
+        count_tag,
+        delimiter_tag,
+        member_tags,
+        nested: Vec.new<GroupSpec>(),
+    }
+}
+
+/// Construct a `GroupSpec` with nested repeating groups.
+pub fn GroupSpec.with_nested(
+    count_tag: u32,
+    delimiter_tag: u32,
+    move member_tags: Vec<u32>,
+    move nested: Vec<GroupSpec>,
+) -> GroupSpec {
+    GroupSpec { count_tag, delimiter_tag, member_tags, nested }
+}
+
+/// A parsed nested repeating group attached to a `GroupEntry`.
+@derive(Eq, Show)
+pub struct ParsedGroup {
+    /// `NumInGroup` count tag of the nested group (e.g. `802` `NoPartySubIDs`, `539` `NoNestedPartyIDs`).
+    pub count_tag: u32,
+    /// Ordered entries belonging to this nested group.
+    pub entries: Vec<GroupEntry>,
+}
+
+/// One repeating group entry holding its own ordered fields and any parsed nested groups.
+@derive(Eq, Show)
+pub struct GroupEntry {
+    /// Ordered fields in this entry, starting with `spec.delimiter_tag`.
+    pub fields: Vec<FixField>,
+    /// Parsed nested repeating groups appearing within this entry.
+    pub nested_groups: Vec<ParsedGroup>,
+}
+
+/// Create an empty `GroupEntry` for building outgoing FIX messages.
+pub fn GroupEntry.new() -> GroupEntry {
+    GroupEntry {
+        fields: Vec.new<FixField>(),
+        nested_groups: Vec.new<ParsedGroup>(),
+    }
+}
+
+// --- `GroupEntry` Builder Setters ---
+
+/// Fluent setter appending a UTF-8 string field to `e`.
+pub fn GroupEntry.set_str(move e: GroupEntry, tag: u32, val: str) -> GroupEntry {
+    e.fields.push(FixField.from_str(tag, val))
+    e
+}
+
+/// Fluent setter appending raw bytes to `e`.
+pub fn GroupEntry.set_bytes(move e: GroupEntry, tag: u32, val: [u8]) -> GroupEntry {
+    e.fields.push(FixField.from_bytes(tag, val))
+    e
+}
+
+/// Fluent setter appending a signed 64-bit integer field to `e`.
+pub fn GroupEntry.set_i64(move e: GroupEntry, tag: u32, val: i64) -> GroupEntry {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    buf.push_i64(val)
+    e.fields.push(FixField { tag, value: buf.into_vec() })
+    e
+}
+
+/// Fluent setter appending an unsigned 64-bit integer field to `e`.
+pub fn GroupEntry.set_u64(move e: GroupEntry, tag: u32, val: u64) -> GroupEntry {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    buf.push_u64(val)
+    e.fields.push(FixField { tag, value: buf.into_vec() })
+    e
+}
+
+/// Fluent setter appending a FIX boolean (`"Y"` / `"N"`) field to `e`.
+pub fn GroupEntry.set_bool(move e: GroupEntry, tag: u32, val: bool) -> GroupEntry {
+    let b: Vec<u8> = [if val { 89u8 } else { 78u8 }]
+    e.fields.push(FixField { tag, value: b })
+    e
+}
+
+/// Fluent setter appending a single-byte FIX `char` field to `e`.
+pub fn GroupEntry.set_char(move e: GroupEntry, tag: u32, ch: u8) -> GroupEntry {
+    let b: Vec<u8> = [ch]
+    e.fields.push(FixField { tag, value: b })
+    e
+}
+
+/// Fluent setter appending an exact `FixDecimal` field to `e`.
+pub fn GroupEntry.set_decimal(move e: GroupEntry, tag: u32, val: FixDecimal) -> GroupEntry {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    val.write_bytes(mut buf)
+    e.fields.push(FixField { tag, value: buf.into_vec() })
+    e
+}
+
+/// Fluent setter appending a FIX `UtcTimestamp` field to `e`.
+pub fn GroupEntry.set_utc_timestamp(move e: GroupEntry, tag: u32, ts: UtcTimestamp) -> GroupEntry {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(27u64)
+    ts.write_bytes(mut buf)
+    e.fields.push(FixField { tag, value: buf.into_vec() })
+    e
+}
+
+/// Fluent setter attaching a nested repeating group to `e`.
+pub fn GroupEntry.add_nested(move e: GroupEntry, count_tag: u32, move entries: Vec<GroupEntry>) -> GroupEntry {
+    e.nested_groups.push(ParsedGroup { count_tag, entries })
+    e
+}
+
+// --- `GroupEntry` Typed Getters ---
+
+/// True iff `e` contains `tag`.
+pub fn GroupEntry.has_tag(e: GroupEntry, tag: u32) -> bool {
+    for i in 0u64..e.fields.len() {
+        if e.fields.get_view(i) is .Some(f) {
+            if f.tag == tag { return true }
+        }
+    }
+    false
+}
+
+/// Borrow the raw value bytes of `tag` inside `e`.
+pub fn GroupEntry.get_bytes(e: GroupEntry, tag: u32) -> Option<[u8]> {
+    for i in 0u64..e.fields.len() {
+        if e.fields.get_view(i) is .Some(f) {
+            if f.tag == tag { return .Some(f.value.view_of()) }
+        }
+    }
+    .None
+}
+
+/// Look up `tag` inside `e` as UTF-8 `str`.
+pub fn GroupEntry.get_str(e: GroupEntry, tag: u32) -> Option<str> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(decode_str_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up `tag` inside `e` as `i64`.
+pub fn GroupEntry.get_i64(e: GroupEntry, tag: u32) -> Option<i64> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(parse_i64_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up `tag` inside `e` as `u64`.
+pub fn GroupEntry.get_u64(e: GroupEntry, tag: u32) -> Option<u64> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(parse_u64_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up `tag` inside `e` as FIX boolean (`"Y"` / `"N"`).
+pub fn GroupEntry.get_bool(e: GroupEntry, tag: u32) -> Option<bool> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(decode_bool_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up `tag` inside `e` as a single-byte FIX `char`.
+pub fn GroupEntry.get_char(e: GroupEntry, tag: u32) -> Option<u8> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(decode_char_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up `tag` inside `e` as an exact `FixDecimal`.
+pub fn GroupEntry.get_decimal_scaled(e: GroupEntry, tag: u32) -> Option<FixDecimal> fails { FixError } {
+    match e.get_bytes(tag) {
+        .Some(b) => .Some(FixDecimal.parse_bytes(b)?),
+        .None => .None,
+    }
+}
+
+/// Borrow a nested repeating group attached to `e` by its `count_tag`.
+pub fn GroupEntry.get_nested_view(e: GroupEntry, count_tag: u32) -> Option<view ParsedGroup> {
+    for i in 0u64..e.nested_groups.len() {
+        if e.nested_groups.get_view(i) is .Some(ng) {
+            if ng.count_tag == count_tag { return .Some(ng) }
+        }
+    }
+    .None
+}
+
+/// Clone the entries of a nested repeating group attached to `e` by its `count_tag`.
+pub fn GroupEntry.get_nested(e: GroupEntry, count_tag: u32) -> Option<Vec<GroupEntry>> {
+    match e.get_nested_view(count_tag) {
+        .Some(ng) => .Some(ng.entries.clone()),
+        .None => .None,
+    }
+}
+
+// --- Repeating Group Parser ---
+
+priv fn u32_vec_contains(xs: Vec<u32>, target: u32) -> bool {
+    for i in 0u64..xs.len() {
+        if xs[i] == target { return true }
+    }
+    false
+}
+
+priv fn find_nested_spec_index(nested: Vec<GroupSpec>, count_tag: u32) -> Option<u64> {
+    for i in 0u64..nested.len() {
+        if nested.get_view(i) is .Some(ns) {
+            if ns.count_tag == count_tag { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Parse a repeating group starting at `fields[count_idx]` (whose tag must equal `spec.count_tag`).
+///
+/// Validates:
+/// - Exact entry count matching `NumInGroup` (`spec.count_tag`).
+/// - Mandatory `spec.delimiter_tag` as the first field of every entry.
+/// - No duplicate member tags or duplicate nested group count tags within the same entry.
+/// - Recursive parsing of any nested repeating groups listed in `spec.nested`.
+///
+/// Returns `(entries, next_field_index)` immediately past the last field consumed by the group.
+pub fn parse_group_at(
+    fields: Vec<FixField>,
+    count_idx: u64,
+    spec: GroupSpec,
+) -> (Vec<GroupEntry>, u64) fails { FixError } {
+    let n: u64 = fields.len()
+    if count_idx >= n {
+        fail .InvalidGroupCount { count_tag: spec.count_tag, declared: 0u64, actual: 0u64 }
+    }
+    let declared: u64 = parse_u64_field_bytes(spec.count_tag, fields[count_idx].value.view_of())?
+    let idx: u64 = count_idx + 1u64
+
+    if declared == 0u64 {
+        if idx < n && fields[idx].tag == spec.delimiter_tag {
+            fail .InvalidGroupCount { count_tag: spec.count_tag, declared: 0u64, actual: 1u64 }
+        }
+        return (Vec.new<GroupEntry>(), idx)
+    }
+
+    if idx >= n {
+        fail .MissingGroupDelimiter {
+            count_tag: spec.count_tag,
+            expected_tag: spec.delimiter_tag,
+            found_tag: 0u32,
+        }
+    }
+    if fields[idx].tag != spec.delimiter_tag {
+        fail .MissingGroupDelimiter {
+            count_tag: spec.count_tag,
+            expected_tag: spec.delimiter_tag,
+            found_tag: fields[idx].tag,
+        }
+    }
+
+    let entries: Vec<GroupEntry> = Vec.with_capacity<GroupEntry>(declared)
+    while idx < n && fields[idx].tag == spec.delimiter_tag {
+        let entry_fields: Vec<FixField> = Vec.new<FixField>()
+        let entry_nested: Vec<ParsedGroup> = Vec.new<ParsedGroup>()
+        let seen_tags: Vec<u32> = Vec.new<u32>()
+        let seen_nested: Vec<u32> = Vec.new<u32>()
+
+        // Consume mandatory delimiter field
+        entry_fields.push(fields[idx].clone())
+        seen_tags.push(spec.delimiter_tag)
+        idx += 1u64
+
+        let stop_group: bool = false
+        while idx < n {
+            let t: u32 = fields[idx].tag
+            if t == spec.delimiter_tag {
+                // Start of the next entry in this repeating group
+                break
+            }
+            if find_nested_spec_index(spec.nested, t) is .Some(ni) {
+                if u32_vec_contains(seen_nested, t) {
+                    fail .DuplicateGroupTag { count_tag: spec.count_tag, tag: t }
+                }
+                let nested_res: (Vec<GroupEntry>, u64) = parse_group_at(fields, idx, spec.nested[ni])?
+                seen_nested.push(t)
+                entry_nested.push(ParsedGroup { count_tag: t, entries: nested_res.0 })
+                idx = nested_res.1
+            } else if u32_vec_contains(spec.member_tags, t) {
+                if u32_vec_contains(seen_tags, t) {
+                    fail .DuplicateGroupTag { count_tag: spec.count_tag, tag: t }
+                }
+                seen_tags.push(t)
+                entry_fields.push(fields[idx].clone())
+                idx += 1u64
+            } else {
+                // Field does not belong to this group -> group terminates here
+                stop_group = true
+                break
+            }
+        }
+
+        entries.push(GroupEntry { fields: entry_fields, nested_groups: entry_nested })
+        if stop_group { break }
+    }
+
+    if entries.len() != declared {
+        fail .InvalidGroupCount {
+            count_tag: spec.count_tag,
+            declared,
+            actual: entries.len(),
+        }
+    }
+
+    (entries, idx)
+}
+
+/// Locate and parse the repeating group specified by `spec` inside `msg`.
+///
+/// Returns an empty `Vec` if `spec.count_tag` is absent from `msg` or explicitly `"0"`.
+/// Enforces exact entry counts, mandatory delimiter tags, nested groups, and duplicate-tag rejection.
+pub fn parse_group(msg: FixMessage, spec: GroupSpec) -> Vec<GroupEntry> fails { FixError } {
+    for i in 0u64..msg.fields.len() {
+        if msg.fields.get_view(i) is .Some(f) {
+            if f.tag == spec.count_tag {
+                let parsed: (Vec<GroupEntry>, u64) = parse_group_at(msg.fields, i, spec)?
+                return parsed.0
+            }
+        }
+    }
+    Vec.new<GroupEntry>()
+}
+
+// --- Industry Repeating Group Presets ---
+
+/// Industry preset: `NoMDEntries` (`268` -> `269` `MDEntryType`) for Market Data Snapshot (`35=W`)
+/// and Incremental Refresh (`35=X`) messages.
+pub fn group_no_md_entries() -> GroupSpec {
+    GroupSpec.new(
+        TAG_NO_MD_ENTRIES,
+        TAG_MD_ENTRY_TYPE,
+        [
+            TAG_MD_ENTRY_TYPE,
+            TAG_MD_UPDATE_ACTION,
+            TAG_MD_ENTRY_PX,
+            TAG_MD_ENTRY_SIZE,
+            TAG_MD_ENTRY_DATE,
+            TAG_MD_ENTRY_TIME,
+            TAG_TICK_DIRECTION,
+            TAG_MD_MKT,
+            TAG_QUOTE_CONDITION,
+            TAG_TRADE_CONDITION,
+            TAG_MD_ENTRY_ID,
+            TAG_MD_ENTRY_REF_ID,
+            TAG_MD_ENTRY_POSITION_NO,
+            TAG_NUMBER_OF_ORDERS,
+            TAG_MD_PRICE_LEVEL,
+            TAG_ORDER_ID,
+            TAG_CURRENCY,
+            TAG_SYMBOL,
+            TAG_SECURITY_ID,
+            TAG_SECURITY_ID_SOURCE,
+            TAG_TEXT,
+            TAG_ENCODED_TEXT_LEN,
+            TAG_ENCODED_TEXT,
+        ],
+    )
+}
+
+/// Industry preset: `NoPartySubIDs` (`802` -> `523` `PartySubID`), nested inside `NoPartyIDs` (`453`).
+pub fn group_no_party_sub_ids() -> GroupSpec {
+    GroupSpec.new(
+        TAG_NO_PARTY_SUB_IDS,
+        TAG_PARTY_SUB_ID,
+        [TAG_PARTY_SUB_ID, TAG_PARTY_SUB_ID_TYPE],
+    )
+}
+
+/// Industry preset: `NoPartyIDs` (`453` -> `448` `PartyID`), including nested `NoPartySubIDs` (`802`).
+pub fn group_no_party_ids() -> GroupSpec {
+    GroupSpec.with_nested(
+        TAG_NO_PARTY_IDS,
+        TAG_PARTY_ID,
+        [TAG_PARTY_ID, TAG_PARTY_ID_SOURCE, TAG_PARTY_ROLE],
+        [group_no_party_sub_ids()],
+    )
+}
+
+/// Industry preset: `NoLegs` (`555` -> `600` `LegSymbol`) for multileg orders and execution reports.
+pub fn group_no_legs() -> GroupSpec {
+    GroupSpec.new(
+        TAG_NO_LEGS,
+        TAG_LEG_SYMBOL,
+        [
+            TAG_LEG_SYMBOL,
+            TAG_LEG_SECURITY_ID,
+            TAG_LEG_SECURITY_ID_SOURCE,
+            TAG_LEG_CFI_CODE,
+            TAG_LEG_RATIO_QTY,
+            TAG_LEG_SIDE,
+            TAG_LEG_CURRENCY,
+            TAG_LEG_PRICE,
+            TAG_LEG_QTY,
+            TAG_ENCODED_LEG_ISSUER_LEN,
+            TAG_ENCODED_LEG_ISSUER,
+            TAG_ENCODED_LEG_SECURITY_DESC_LEN,
+            TAG_ENCODED_LEG_SECURITY_DESC,
+        ],
+    )
+}
+
+/// Industry preset: `NoNestedPartyIDs` (`539` -> `524` `NestedPartyID`), nested inside `NoAllocs` (`78`).
+pub fn group_no_nested_party_ids() -> GroupSpec {
+    GroupSpec.new(
+        TAG_NO_NESTED_PARTY_IDS,
+        TAG_NESTED_PARTY_ID,
+        [TAG_NESTED_PARTY_ID, TAG_NESTED_PARTY_ID_SOURCE, TAG_NESTED_PARTY_ROLE],
+    )
+}
+
+/// Industry preset: `NoAllocs` (`78` -> `79` `AllocAccount`), including nested `NoNestedPartyIDs` (`539`).
+pub fn group_no_allocs() -> GroupSpec {
+    GroupSpec.with_nested(
+        TAG_NO_ALLOCS,
+        TAG_ALLOC_ACCOUNT,
+        [
+            TAG_ALLOC_ACCOUNT,
+            TAG_ALLOC_QTY,
+            TAG_ALLOC_PRICE,
+            TAG_ALLOC_TEXT,
+            TAG_INDIVIDUAL_ALLOC_ID,
+            TAG_ENCODED_ALLOC_TEXT_LEN,
+            TAG_ENCODED_ALLOC_TEXT,
+        ],
+        [group_no_nested_party_ids()],
+    )
+}
+
+/// Industry preset: `NoMDEntryTypes` (`267` -> `269` `MDEntryType`) for `MarketDataRequest` (`35=V`).
+pub fn group_no_md_entry_types() -> GroupSpec {
+    GroupSpec.new(TAG_NO_MD_ENTRY_TYPES, TAG_MD_ENTRY_TYPE, [TAG_MD_ENTRY_TYPE])
+}
+
+/// Industry preset: `NoRelatedSym` (`146` -> `55` `Symbol`) for `MarketDataRequest` (`35=V`) & security lists.
+pub fn group_no_related_sym() -> GroupSpec {
+    GroupSpec.new(
+        TAG_NO_RELATED_SYM,
+        TAG_SYMBOL,
+        [
+            TAG_SYMBOL,
+            TAG_SECURITY_ID,
+            TAG_SECURITY_ID_SOURCE,
+            TAG_SECURITY_TYPE,
+            TAG_MATURITY_MONTH_YEAR,
+            TAG_STRIKE_PRICE,
+            TAG_SECURITY_EXCHANGE,
+            TAG_PRODUCT,
+            TAG_CFI_CODE,
+            TAG_CURRENCY,
+        ],
+    )
+}

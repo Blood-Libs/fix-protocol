@@ -1,0 +1,434 @@
+/// Zero-allocation FIX TagValue frame validation, CheckSum (tag 10), BodyLength (tag 9),
+/// and incremental TCP stream framing (`next_frame_len`).
+///
+/// `compute_checksum`, `validate_fix_frame`, `validate_fix_frame_prefix`, and `next_frame_len`
+/// execute strictly over borrowed `[u8]` slices with zero heap allocations
+/// (verified under `@budget(max_heap_allocs: 0)`).
+namespace fix_protocol
+
+/// Maximum accepted `BodyLength` (1 GiB) to guard against arithmetic overflow on hostile input.
+priv const MAX_BODY_LENGTH: u64 = 1_073_741_824u64
+
+/// Maximum accepted `BeginString` value length in bytes (e.g. `FIX.4.2`, `FIX.4.4`, `FIX.5.0SP2`, `FIXT.1.1`).
+priv const MAX_BEGIN_STRING_LEN: u64 = 64u64
+
+/// Exact byte length of the mandatory FIX trailer `10=NNN\x01`.
+pub const TRAILER_LEN: u64 = 7u64
+
+/// Half-open byte range `[start, end)` inside a FIX wire buffer.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    /// Inclusive start byte offset.
+    pub start: u64,
+    /// Exclusive end byte offset.
+    pub end: u64,
+}
+
+/// Length of `s` in bytes (`end - start`, saturating at `0`).
+@inline
+pub fn Span.len(s: Span) -> u64 {
+    if s.end >= s.start { s.end - s.start } else { 0u64 }
+}
+
+/// True iff `s` covers zero bytes.
+@inline
+pub fn Span.is_empty(s: Span) -> bool {
+    s.end <= s.start
+}
+
+/// Borrow the subslice `bytes[s.start..s.end]` without allocating.
+@inline
+pub fn Span.slice(s: Span, bytes: [u8]) -> [u8] {
+    let n: u64 = bytes.len()
+    let hi: u64 = if s.end > n { n } else { s.end }
+    let lo: u64 = if s.start > hi { hi } else { s.start }
+    bytes[lo..hi]
+}
+
+/// Zero-copy framing metadata extracted by `validate_fix_frame` and `validate_fix_frame_prefix`.
+@derive(Copy, Eq, Show)
+pub struct FrameMeta {
+    /// Byte span of the `BeginString` (tag `8`) value, e.g. `FIX.4.4` or `FIXT.1.1`.
+    pub begin_string_span: Span,
+    /// Byte span of the `MsgType` (tag `35`) value, e.g. `D`, `8`, `W`, `AE`.
+    pub msg_type_span: Span,
+    /// Byte offset immediately following the SOH after `9=<BodyLength>` (start of `35=`).
+    pub body_start: u64,
+    /// Byte offset immediately before `10=<CheckSum>` (`body_end - body_start == BodyLength`).
+    pub body_end: u64,
+    /// Verified 8-bit modulo-256 FIX checksum (`0..=255`).
+    pub checksum: u8,
+    /// Total length of the complete validated FIX frame including `10=NNN\x01`.
+    pub total_len: u64,
+}
+
+/// Result of scanning a TCP stream buffer for the next complete FIX frame without allocating.
+@derive(Copy, Eq, Show)
+pub enum FrameScan {
+    /// A complete, checksum-verified FIX frame occupies `buf[0..len]`.
+    Complete(u64),
+    /// More bytes are needed before a complete frame can be determined.
+    Incomplete,
+    /// Framing, ordering, BodyLength, or CheckSum error detected at the front of the stream.
+    Invalid(FixError),
+}
+
+/// True iff `b` is an ASCII decimal digit (`'0'..'9'`).
+@inline
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// True iff `b` is a valid printable ASCII token byte for `BeginString` or `MsgType`
+/// (`0x21..=0x7E`, excluding `'='` `0x3D`).
+@inline
+priv fn is_header_token_byte(b: u8) -> bool {
+    b >= 33u8 && b <= 126u8 && b != 61u8
+}
+
+/// True iff `bytes[at..at + 7]` matches the syntax of a FIX checksum trailer `10=NNN\x01`
+/// with `000 <= NNN <= 255`.
+@inline
+priv fn has_valid_trailer_syntax(bytes: [u8], at: u64) -> bool {
+    if at + TRAILER_LEN > bytes.len() { return false }
+    if bytes[at] != 49u8 || bytes[at + 1u64] != 48u8 || bytes[at + 2u64] != 61u8 { return false }
+    let d0: u8 = bytes[at + 3u64]
+    let d1: u8 = bytes[at + 4u64]
+    let d2: u8 = bytes[at + 5u64]
+    if !is_ascii_digit(d0) || !is_ascii_digit(d1) || !is_ascii_digit(d2) { return false }
+    if bytes[at + 6u64] != SOH { return false }
+    let val: u64 = (d0 - 48u8).to_u64() * 100u64
+        + (d1 - 48u8).to_u64() * 10u64
+        + (d2 - 48u8).to_u64()
+    val <= 255u64
+}
+
+/// Compute the FIX TagValue CheckSum (`sum(bytes) mod 256`) over `bytes[start..end]` with zero allocations.
+@overflow(wrap)
+pub fn compute_checksum_range(bytes: [u8], start: u64, end: u64) -> u8 {
+    let n: u64 = bytes.len()
+    let hi: u64 = if end > n { n } else { end }
+    let lo: u64 = if start > hi { hi } else { start }
+    let sum: u64 = 0u64
+    for i in lo..hi {
+        sum = sum + bytes[i].to_u64()
+    }
+    (sum & 255u64).to_u8()
+}
+
+/// Compute the FIX TagValue CheckSum (`sum(bytes) mod 256`) over `bytes` with zero heap allocations.
+/// Verified under `@budget(max_heap_allocs: 0)`.
+@inline
+pub fn compute_checksum(bytes: [u8]) -> u8 {
+    compute_checksum_range(bytes, 0u64, bytes.len())
+}
+
+/// Shared zero-allocation frame validator for single-frame (`allow_trailing == false`)
+/// and prefix/stream (`allow_trailing == true`) modes.
+priv fn validate_fix_frame_core(bytes: [u8], allow_trailing: bool) -> FrameMeta fails { FixError } {
+    let n: u64 = bytes.len()
+    if n == 0u64 { fail .Empty }
+
+    // 1. Mandatory first field: `8=FIX...\x01` (BeginString)
+    if n < 2u64 || bytes[0u64] != 56u8 || bytes[1u64] != 61u8 {
+        fail .MissingBeginString { at: 0u64 }
+    }
+    let soh1: u64 = 2u64
+    while soh1 < n && bytes[soh1] != SOH {
+        let b: u8 = bytes[soh1]
+        if !is_header_token_byte(b) {
+            fail .InvalidBeginString { at: soh1 }
+        }
+        if soh1 - 2u64 >= MAX_BEGIN_STRING_LEN {
+            fail .InvalidBeginString { at: soh1 }
+        }
+        soh1 += 1u64
+    }
+    if soh1 >= n {
+        fail .MissingSoh { at: n }
+    }
+    let bs_len: u64 = soh1 - 2u64
+    if bs_len < 4u64 || bytes[2u64] != 70u8 || bytes[3u64] != 73u8 || bytes[4u64] != 88u8 {
+        fail .InvalidBeginString { at: 2u64 }
+    }
+    let begin_string_span: Span = Span { start: 2u64, end: soh1 }
+
+    // 2. Mandatory second field: `9=<BodyLength>\x01`
+    let pos9: u64 = soh1 + 1u64
+    if pos9 + 2u64 > n || bytes[pos9] != 57u8 || bytes[pos9 + 1u64] != 61u8 {
+        fail .MissingBodyLength { at: pos9 }
+    }
+    let val9_start: u64 = pos9 + 2u64
+    let soh2: u64 = val9_start
+    let body_len: u64 = 0u64
+    let digits: u64 = 0u64
+    while soh2 < n && bytes[soh2] != SOH {
+        let b: u8 = bytes[soh2]
+        if !is_ascii_digit(b) {
+            fail .InvalidBodyLength { at: soh2 }
+        }
+        digits += 1u64
+        if digits > 10u64 {
+            fail .InvalidBodyLength { at: val9_start }
+        }
+        body_len = body_len * 10u64 + (b - 48u8).to_u64()
+        if body_len > MAX_BODY_LENGTH {
+            fail .InvalidBodyLength { at: val9_start }
+        }
+        soh2 += 1u64
+    }
+    if soh2 >= n {
+        fail .MissingSoh { at: n }
+    }
+    if digits == 0u64 || body_len == 0u64 {
+        fail .InvalidBodyLength { at: val9_start }
+    }
+
+    let body_start: u64 = soh2 + 1u64
+    let body_end: u64 = body_start + body_len
+    let total_len: u64 = body_end + TRAILER_LEN
+
+    // Check total length vs buffer size; distinguish BodyLength mismatch from genuine truncation.
+    if n < total_len {
+        if !allow_trailing && n >= body_start + TRAILER_LEN && has_valid_trailer_syntax(bytes, n - TRAILER_LEN) {
+            let actual_body_len: u64 = (n - TRAILER_LEN) - body_start
+            fail .BodyLengthMismatch { declared: body_len, actual: actual_body_len }
+        }
+        fail .TruncatedFrame { expected: total_len, found: n }
+    }
+    if !allow_trailing && n > total_len {
+        if !has_valid_trailer_syntax(bytes, body_end)
+            && n >= body_start + TRAILER_LEN
+            && has_valid_trailer_syntax(bytes, n - TRAILER_LEN)
+        {
+            let actual_body_len: u64 = (n - TRAILER_LEN) - body_start
+            fail .BodyLengthMismatch { declared: body_len, actual: actual_body_len }
+        }
+    }
+
+    // 3. Mandatory third field (first field of body): `35=<MsgType>\x01`
+    if body_len < 5u64 {
+        if !allow_trailing && n >= body_start + TRAILER_LEN && has_valid_trailer_syntax(bytes, n - TRAILER_LEN) {
+            let actual_body_len: u64 = (n - TRAILER_LEN) - body_start
+            if actual_body_len != body_len {
+                fail .BodyLengthMismatch { declared: body_len, actual: actual_body_len }
+            }
+        }
+        fail .MissingMsgType { at: body_start }
+    }
+    if bytes[body_start] != 51u8 || bytes[body_start + 1u64] != 53u8 || bytes[body_start + 2u64] != 61u8 {
+        fail .MissingMsgType { at: body_start }
+    }
+    let mt_start: u64 = body_start + 3u64
+    let soh3: u64 = mt_start
+    while soh3 < body_end && bytes[soh3] != SOH {
+        let b: u8 = bytes[soh3]
+        if !is_header_token_byte(b) {
+            fail .InvalidMsgType { at: soh3 }
+        }
+        soh3 += 1u64
+    }
+    if soh3 >= body_end {
+        fail .MissingSoh { at: body_end }
+    }
+    if soh3 == mt_start {
+        fail .InvalidMsgType { at: mt_start }
+    }
+    let msg_type_span: Span = Span { start: mt_start, end: soh3 }
+
+    // 4. Mandatory trailer `10=NNN\x01` at `body_end`
+    if bytes[body_end] != 49u8 || bytes[body_end + 1u64] != 48u8 || bytes[body_end + 2u64] != 61u8 {
+        fail .MissingChecksum { at: body_end }
+    }
+    let d0: u8 = bytes[body_end + 3u64]
+    let d1: u8 = bytes[body_end + 4u64]
+    let d2: u8 = bytes[body_end + 5u64]
+    if !is_ascii_digit(d0) || !is_ascii_digit(d1) || !is_ascii_digit(d2) || bytes[body_end + 6u64] != SOH {
+        fail .InvalidChecksumFormat { at: body_end }
+    }
+    let cs_val: u64 = (d0 - 48u8).to_u64() * 100u64
+        + (d1 - 48u8).to_u64() * 10u64
+        + (d2 - 48u8).to_u64()
+    if cs_val > 255u64 {
+        fail .InvalidChecksumFormat { at: body_end + 3u64 }
+    }
+    let declared_cs: u8 = cs_val.to_u8()
+    let computed_cs: u8 = compute_checksum_range(bytes, 0u64, body_end)
+    if computed_cs != declared_cs {
+        fail .ChecksumMismatch { expected: computed_cs, actual: declared_cs }
+    }
+
+    if !allow_trailing && n > total_len {
+        fail .TrailingBytes { at: total_len }
+    }
+
+    FrameMeta {
+        begin_string_span,
+        msg_type_span,
+        body_start,
+        body_end,
+        checksum: declared_cs,
+        total_len,
+    }
+}
+
+/// Validate one complete FIX TagValue frame in `bytes` and extract zero-copy `FrameMeta`.
+///
+/// Enforces:
+/// - Exact ordering of the first three fields: `8=FIX...` (`BeginString`), `9=<BodyLength>`, `35=<MsgType>`.
+/// - Exact `BodyLength` match between the SOH after `9=...` and the start of `10=`.
+/// - Exact `10=NNN\x01` 3-digit zero-padded trailer matching `(sum(bytes[0..body_end]) % 256)`.
+/// - No trailing bytes after `10=NNN\x01`.
+///
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn validate_fix_frame(bytes: [u8]) -> FrameMeta fails { FixError } {
+    validate_fix_frame_core(bytes, false)?
+}
+
+/// Validate the leading FIX TagValue frame at the start of `bytes`, allowing additional
+/// concatenated frames after `meta.total_len`.
+///
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn validate_fix_frame_prefix(bytes: [u8]) -> FrameMeta fails { FixError } {
+    validate_fix_frame_core(bytes, true)?
+}
+
+/// Incremental zero-allocation TCP stream framer for concatenated FIX frames.
+///
+/// Returns:
+/// - `.Complete(len)` when `buf[0..len]` holds a complete, checksum-verified FIX frame.
+/// - `.Incomplete` when more bytes must be read from the transport before deciding.
+/// - `.Invalid(err)` as soon as a framing, header-order, BodyLength, or CheckSum violation is detected.
+///
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn next_frame_len(buf: [u8]) -> FrameScan {
+    let n: u64 = buf.len()
+    if n == 0u64 { return .Incomplete }
+
+    // 1. Incrementally check `8=FIX...\x01`
+    if buf[0u64] != 56u8 { return .Invalid(.MissingBeginString { at: 0u64 }) }
+    if n < 2u64 { return .Incomplete }
+    if buf[1u64] != 61u8 { return .Invalid(.MissingBeginString { at: 0u64 }) }
+
+    let i: u64 = 2u64
+    while i < n && buf[i] != SOH {
+        let b: u8 = buf[i]
+        if !is_header_token_byte(b) {
+            return .Invalid(.InvalidBeginString { at: i })
+        }
+        if i == 2u64 && b != 70u8 { return .Invalid(.InvalidBeginString { at: 2u64 }) }
+        if i == 3u64 && b != 73u8 { return .Invalid(.InvalidBeginString { at: 3u64 }) }
+        if i == 4u64 && b != 88u8 { return .Invalid(.InvalidBeginString { at: 4u64 }) }
+        if i - 2u64 >= MAX_BEGIN_STRING_LEN {
+            return .Invalid(.InvalidBeginString { at: i })
+        }
+        i += 1u64
+    }
+    if i >= n { return .Incomplete }
+    if i - 2u64 < 4u64 {
+        return .Invalid(.InvalidBeginString { at: 2u64 })
+    }
+
+    // 2. Incrementally check `9=<BodyLength>\x01`
+    let pos9: u64 = i + 1u64
+    if pos9 >= n { return .Incomplete }
+    if buf[pos9] != 57u8 { return .Invalid(.MissingBodyLength { at: pos9 }) }
+    if pos9 + 1u64 >= n { return .Incomplete }
+    if buf[pos9 + 1u64] != 61u8 { return .Invalid(.MissingBodyLength { at: pos9 }) }
+
+    let val9_start: u64 = pos9 + 2u64
+    let j: u64 = val9_start
+    let body_len: u64 = 0u64
+    let digits: u64 = 0u64
+    while j < n && buf[j] != SOH {
+        let b: u8 = buf[j]
+        if !is_ascii_digit(b) {
+            return .Invalid(.InvalidBodyLength { at: j })
+        }
+        digits += 1u64
+        if digits > 10u64 {
+            return .Invalid(.InvalidBodyLength { at: val9_start })
+        }
+        body_len = body_len * 10u64 + (b - 48u8).to_u64()
+        if body_len > MAX_BODY_LENGTH {
+            return .Invalid(.InvalidBodyLength { at: val9_start })
+        }
+        j += 1u64
+    }
+    if j >= n { return .Incomplete }
+    if digits == 0u64 || body_len < 5u64 {
+        return .Invalid(.InvalidBodyLength { at: val9_start })
+    }
+
+    // 3. Fail fast on bad `35=` prefix if those bytes are already buffered
+    let body_start: u64 = j + 1u64
+    if body_start < n && buf[body_start] != 51u8 {
+        return .Invalid(.MissingMsgType { at: body_start })
+    }
+    if body_start + 1u64 < n && buf[body_start + 1u64] != 53u8 {
+        return .Invalid(.MissingMsgType { at: body_start })
+    }
+    if body_start + 2u64 < n && buf[body_start + 2u64] != 61u8 {
+        return .Invalid(.MissingMsgType { at: body_start })
+    }
+
+    // 4. Wait until all `body_start + body_len + 7` bytes are available, then validate trailer & checksum
+    let total_len: u64 = body_start + body_len + TRAILER_LEN
+    if n < total_len {
+        return .Incomplete
+    }
+    match try validate_fix_frame_prefix(buf) {
+        .Ok(meta) => .Complete(meta.total_len),
+        .Err(err) => .Invalid(err),
+    }
+}
+
+/// Split all complete validated FIX frames from a stream buffer `buf`.
+///
+/// Returns `(spans, consumed)` where each `Span` covers one verified frame inside `buf`,
+/// and `consumed` is the byte offset of any remaining incomplete trailing prefix (`<= buf.len()`).
+/// Fails with `FixError` if an invalid frame is encountered.
+pub fn split_frames(buf: [u8]) -> (Vec<Span>, u64) fails { FixError } {
+    let spans: Vec<Span> = Vec.new<Span>()
+    let pos: u64 = 0u64
+    let n: u64 = buf.len()
+    while pos < n {
+        match next_frame_len(buf[pos..n]) {
+            .Complete(flen) => {
+                spans.push(Span { start: pos, end: pos + flen })
+                pos += flen
+            },
+            .Incomplete => break,
+            .Invalid(err) => fail err,
+        }
+    }
+    (spans, pos)
+}
+
+/// Render raw FIX wire bytes into a human-readable string by replacing SOH (`0x01`) with `'|'`.
+/// Non-UTF-8 binary sequences (e.g. inside `RawData`) are replaced losslessly with U+FFFD so the
+/// output is always valid UTF-8.
+pub fn wire_to_pretty(bytes: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(if b == SOH { PIPE } else { b })
+    }
+    let v: [u8] = out.view_of()
+    if std.bytes.is_valid_utf8(v) {
+        std.text.from_utf8_slice(v) ?? std.text.from_utf8_lossy(v)
+    } else {
+        std.text.from_utf8_lossy(v)
+    }
+}
+
+/// Convert a human-readable pipe-delimited FIX string (`'|'`) into SOH-delimited (`0x01`) wire bytes.
+pub fn pretty_to_wire(s: str) -> Vec<u8> {
+    let src: [u8] = s
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    for i in 0u64..src.len() {
+        let b: u8 = src[i]
+        out.push(if b == PIPE { SOH } else { b })
+    }
+    out
+}

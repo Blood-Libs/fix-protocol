@@ -1,0 +1,242 @@
+/// Owned FIX TagValue message representation (`FixField`, `FixMessage`) and ergonomic typed
+/// field accessors (UTF-8 strings, raw bytes, integers, booleans, chars, exact `FixDecimal`,
+/// and strict `UtcTimestamp`).
+namespace fix_protocol
+
+/// A single parsed FIX `tag=value` field preserving raw binary payload bytes verbatim.
+@derive(Eq, Show)
+pub struct FixField {
+    /// Positive FIX numeric tag identifier (`>= 1`).
+    pub tag: u32,
+    /// Raw wire bytes of the field value (may contain embedded `0x01` SOH for raw-data fields).
+    pub value: Vec<u8>,
+}
+
+/// Construct a `FixField` from a UTF-8 string value.
+pub fn FixField.from_str(tag: u32, value: str) -> FixField {
+    FixField { tag, value: std.bytes.of_str(value) }
+}
+
+/// Construct a `FixField` from raw bytes.
+pub fn FixField.from_bytes(tag: u32, value: [u8]) -> FixField {
+    FixField { tag, value: value.to_vec() }
+}
+
+/// Decode `f.value` as UTF-8, failing `FixError.InvalidUtf8 { tag: f.tag }` if invalid.
+pub fn FixField.value_str(f: FixField) -> str fails { FixError } {
+    try {
+        std.text.from_utf8_slice(f.value.view_of())?
+    } catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { tag: f.tag },
+    }
+}
+
+/// Owned parsed FIX TagValue message preserving all fields in exact wire order
+/// (`8=BeginString`, `9=BodyLength`, `35=MsgType`, body fields, and `10=CheckSum`).
+@derive(Eq, Show)
+pub struct FixMessage {
+    /// Protocol version string from tag `8` (e.g. `"FIX.4.2"`, `"FIX.4.4"`, `"FIXT.1.1"`).
+    pub begin_string: str,
+    /// Message type code from tag `35` (e.g. `"A"`, `"0"`, `"D"`, `"8"`, `"W"`, `"AE"`).
+    pub msg_type: str,
+    /// Ordered list of all fields as received on the wire.
+    pub fields: Vec<FixField>,
+}
+
+// --- Shared Strict ASCII Scalar Decoders ---
+
+/// Parse an unsigned 64-bit decimal integer from raw ASCII bytes (no signs or whitespace).
+priv fn parse_u64_field_bytes(tag: u32, bytes: [u8]) -> u64 fails { FixError } {
+    let n: u64 = bytes.len()
+    if n == 0u64 { fail .InvalidInt { tag } }
+    let acc: u64 = 0u64
+    for i in 0u64..n {
+        let b: u8 = bytes[i]
+        if !is_ascii_digit(b) { fail .InvalidInt { tag } }
+        let d: u64 = (b - 48u8).to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 { fail .InvalidInt { tag } }
+        acc = acc * 10u64 + d
+    }
+    acc
+}
+
+/// Parse a signed 64-bit decimal integer from raw ASCII bytes (optional leading `'-'` or `'+'`,
+/// full `i64::MIN..=i64::MAX` range, zero traps).
+priv fn parse_i64_field_bytes(tag: u32, bytes: [u8]) -> i64 fails { FixError } {
+    let n: u64 = bytes.len()
+    if n == 0u64 { fail .InvalidInt { tag } }
+    let pos: u64 = 0u64
+    let neg: bool = false
+    if bytes[0u64] == 45u8 {
+        neg = true
+        pos = 1u64
+    } else if bytes[0u64] == 43u8 {
+        pos = 1u64
+    }
+    if pos >= n { fail .InvalidInt { tag } }
+    let limit: u64 = if neg { I64_MIN_MAG_U64 } else { I64_MAX_U64 }
+    let mag: u64 = 0u64
+    for i in pos..n {
+        let b: u8 = bytes[i]
+        if !is_ascii_digit(b) { fail .InvalidInt { tag } }
+        let d: u64 = (b - 48u8).to_u64()
+        if mag > (limit - d) / 10u64 { fail .InvalidInt { tag } }
+        mag = mag * 10u64 + d
+    }
+    if mag == 0u64 {
+        0i64
+    } else if !neg {
+        mag.to_i64()
+    } else {
+        wrap_neg_u64_to_i64(mag)
+    }
+}
+
+priv fn decode_bool_field_bytes(tag: u32, bytes: [u8]) -> bool fails { FixError } {
+    if bytes.len() != 1u64 { fail .InvalidBool { tag } }
+    if bytes[0u64] == 89u8 {
+        true
+    } else if bytes[0u64] == 78u8 {
+        false
+    } else {
+        fail .InvalidBool { tag }
+    }
+}
+
+priv fn decode_char_field_bytes(tag: u32, bytes: [u8]) -> u8 fails { FixError } {
+    if bytes.len() != 1u64 { fail .InvalidChar { tag } }
+    bytes[0u64]
+}
+
+priv fn decode_str_field_bytes(tag: u32, bytes: [u8]) -> str fails { FixError } {
+    try {
+        std.text.from_utf8_slice(bytes)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { tag },
+    }
+}
+
+// --- `FixMessage` Accessors ---
+
+/// Total number of fields stored in `m`.
+@inline
+pub fn FixMessage.field_count(m: FixMessage) -> u64 {
+    m.fields.len()
+}
+
+/// True iff at least one field in `m` has tag `tag`.
+pub fn FixMessage.has_tag(m: FixMessage, tag: u32) -> bool {
+    for i in 0u64..m.fields.len() {
+        if m.fields.get_view(i) is .Some(f) {
+            if f.tag == tag { return true }
+        }
+    }
+    false
+}
+
+/// Borrow the raw bytes of the first field matching `tag` without copying.
+pub fn FixMessage.get_bytes(m: FixMessage, tag: u32) -> Option<[u8]> {
+    for i in 0u64..m.fields.len() {
+        if m.fields.get_view(i) is .Some(f) {
+            if f.tag == tag { return .Some(f.value.view_of()) }
+        }
+    }
+    .None
+}
+
+/// Clone the raw bytes of the first field matching `tag` as an owned `Vec<u8>`.
+pub fn FixMessage.get_bytes_cloned(m: FixMessage, tag: u32) -> Option<Vec<u8>> {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(b.to_vec()),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as a UTF-8 `str`.
+pub fn FixMessage.get_str(m: FixMessage, tag: u32) -> Option<str> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(decode_str_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as a signed 64-bit integer (`i64`).
+pub fn FixMessage.get_i64(m: FixMessage, tag: u32) -> Option<i64> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(parse_i64_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as an unsigned 64-bit integer (`u64`).
+pub fn FixMessage.get_u64(m: FixMessage, tag: u32) -> Option<u64> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(parse_u64_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as a FIX boolean (`"Y"` -> `true`, `"N"` -> `false`).
+pub fn FixMessage.get_bool(m: FixMessage, tag: u32) -> Option<bool> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(decode_bool_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as a single-byte FIX `char`.
+pub fn FixMessage.get_char(m: FixMessage, tag: u32) -> Option<u8> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(decode_char_field_bytes(tag, b)?),
+        .None => .None,
+    }
+}
+
+/// Look up the first field matching `tag` as an exact fixed-scale financial `FixDecimal`
+/// (zero floating-point conversion).
+pub fn FixMessage.get_decimal_scaled(m: FixMessage, tag: u32) -> Option<FixDecimal> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(FixDecimal.parse_bytes(b)?),
+        .None => .None,
+    }
+}
+
+/// Convenience alias for `FixMessage.get_decimal_scaled`.
+@inline
+pub fn FixMessage.get_decimal(m: FixMessage, tag: u32) -> Option<FixDecimal> fails { FixError } {
+    m.get_decimal_scaled(tag)?
+}
+
+/// Look up the first field matching `tag` as a strict FIX `UtcTimestamp`.
+pub fn FixMessage.get_utc_timestamp(m: FixMessage, tag: u32) -> Option<UtcTimestamp> fails { FixError } {
+    match m.get_bytes(tag) {
+        .Some(b) => .Some(UtcTimestamp.parse_bytes(b)?),
+        .None => .None,
+    }
+}
+
+/// Return cloned byte values for every occurrence of `tag` in wire order.
+pub fn FixMessage.get_all(m: FixMessage, tag: u32) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+    for i in 0u64..m.fields.len() {
+        if m.fields.get_view(i) is .Some(f) {
+            if f.tag == tag {
+                out.push(f.value.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Return UTF-8 strings for every occurrence of `tag` in wire order.
+pub fn FixMessage.get_all_str(m: FixMessage, tag: u32) -> Vec<str> fails { FixError } {
+    let out: Vec<str> = Vec.new<str>()
+    for i in 0u64..m.fields.len() {
+        if m.fields.get_view(i) is .Some(f) {
+            if f.tag == tag {
+                out.push(decode_str_field_bytes(tag, f.value.view_of())?)
+            }
+        }
+    }
+    out
+}

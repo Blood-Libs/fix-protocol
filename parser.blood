@@ -1,0 +1,326 @@
+/// FIX TagValue parsers: zero-copy / zero-allocation `FixView` cursor & `find_field_span`
+/// (verified under `@budget(max_heap_allocs: 0)`), raw-data length-prefixed binary field handling
+/// (embedded `0x01` SOH bytes never break framing or parsing), and full owned `parse_fix` /
+/// `parse_fix_stream` decoders.
+namespace fix_protocol
+
+/// Zero-copy field location inside a FIX wire buffer.
+@derive(Copy, Eq, Show)
+pub struct FieldSpan {
+    /// Positive FIX numeric tag identifier.
+    pub tag: u32,
+    /// Inclusive byte offset where the field value begins (immediately after `'='`).
+    pub value_start: u64,
+    /// Exclusive byte offset where the field value ends (immediately before terminating SOH).
+    pub value_end: u64,
+}
+
+/// Byte length of the field value (`value_end - value_start`).
+@inline
+pub fn FieldSpan.value_len(s: FieldSpan) -> u64 {
+    if s.value_end >= s.value_start { s.value_end - s.value_start } else { 0u64 }
+}
+
+/// Borrow the field's raw value bytes from `bytes` without allocating.
+@inline
+pub fn FieldSpan.value_slice(s: FieldSpan, bytes: [u8]) -> [u8] {
+    let n: u64 = bytes.len()
+    let hi: u64 = if s.value_end > n { n } else { s.value_end }
+    let lo: u64 = if s.value_start > hi { hi } else { s.value_start }
+    bytes[lo..hi]
+}
+
+/// Zero-copy, zero-allocation `Copy` sequential cursor over a validated FIX TagValue frame.
+///
+/// Tracks raw-data length tags (`90/91`, `93/89`, `95/96`, `212/213`, `354/355`, etc.) so
+/// binary payloads containing embedded `0x01` SOH bytes are consumed by exact declared length.
+/// `FixView` is 56 bytes and `Copy`, allowing O(1) bookmarking and rewinding.
+@derive(Copy)
+pub struct FixView {
+    priv bytes: [u8],
+    priv body_end: u64,
+    priv pos: u64,
+    priv end: u64,
+    priv pending_raw_len: u64,
+    priv pending_raw_tag: u32,
+    priv body_start_off: u32,
+}
+
+/// Parse a positive FIX tag (`1..=u32::MAX`, no leading zeros) starting at `start` up to `'='`.
+/// Returns `(tag, eq_pos)`.
+priv fn scan_tag(bytes: [u8], start: u64, end: u64) -> (u32, u64) fails { FixError } {
+    if start >= end { fail .InvalidTag { at: start } }
+    let first: u8 = bytes[start]
+    // FIX tags are positive integers (>= 1) without leading zeros.
+    if first < 49u8 || first > 57u8 {
+        fail .InvalidTag { at: start }
+    }
+    let pos: u64 = start
+    let tag_u64: u64 = 0u64
+    while pos < end && bytes[pos] != 61u8 {
+        let b: u8 = bytes[pos]
+        if !is_ascii_digit(b) {
+            if b == SOH { fail .MissingEquals { at: pos } }
+            fail .InvalidTag { at: pos }
+        }
+        tag_u64 = tag_u64 * 10u64 + (b - 48u8).to_u64()
+        if tag_u64 > 4_294_967_295u64 {
+            fail .InvalidTag { at: start }
+        }
+        pos += 1u64
+    }
+    if pos >= end { fail .MissingEquals { at: end } }
+    (tag_u64.to_u32(), pos)
+}
+
+/// Parse a non-negative raw-data length value (`bytes[start..end]`) with zero allocations.
+priv fn parse_raw_len_span(tag: u32, bytes: [u8], start: u64, end: u64) -> u64 fails { FixError } {
+    if start >= end { fail .InvalidRawDataLength { tag, at: start } }
+    let acc: u64 = 0u64
+    for i in start..end {
+        let b: u8 = bytes[i]
+        if !is_ascii_digit(b) { fail .InvalidRawDataLength { tag, at: i } }
+        let d: u64 = (b - 48u8).to_u64()
+        if acc > (MAX_BODY_LENGTH - d) / 10u64 {
+            fail .InvalidRawDataLength { tag, at: start }
+        }
+        acc = acc * 10u64 + d
+    }
+    acc
+}
+
+/// Validate `bytes` as one complete FIX frame and construct a zero-copy `FixView`
+/// iterating every field from `8=BeginString` through `10=CheckSum`.
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn FixView.parse(bytes: [u8]) -> FixView fails { FixError } {
+    let meta: FrameMeta = validate_fix_frame(bytes)?
+    FixView {
+        bytes: bytes[0u64..meta.total_len],
+        body_end: meta.body_end,
+        pos: 0u64,
+        end: meta.total_len,
+        pending_raw_len: 0u64,
+        pending_raw_tag: 0u32,
+        body_start_off: meta.body_start.to_u32(),
+    }
+}
+
+/// Validate `bytes` as one complete FIX frame and construct a zero-copy `FixView`
+/// positioned at `meta.body_start` (`35=MsgType`) and stopping at `meta.body_end`.
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn FixView.parse_body(bytes: [u8]) -> FixView fails { FixError } {
+    let meta: FrameMeta = validate_fix_frame(bytes)?
+    FixView {
+        bytes: bytes[0u64..meta.total_len],
+        body_end: meta.body_end,
+        pos: meta.body_start,
+        end: meta.body_end,
+        pending_raw_len: 0u64,
+        pending_raw_tag: 0u32,
+        body_start_off: meta.body_start.to_u32(),
+    }
+}
+
+/// Reset `v` back to the start of the frame (`8=BeginString`).
+pub fn FixView.reset(mut v: FixView) {
+    v.pos = 0u64
+    v.end = v.bytes.len()
+    v.pending_raw_tag = 0u32
+    v.pending_raw_len = 0u64
+}
+
+/// Reset `v` to iterate only the body (`body_start..body_end`).
+pub fn FixView.reset_to_body(mut v: FixView) {
+    v.pos = v.body_start_off.to_u64()
+    v.end = v.body_end
+    v.pending_raw_tag = 0u32
+    v.pending_raw_len = 0u64
+}
+
+/// Borrow the full underlying frame slice without copying.
+@inline
+pub fn FixView.as_bytes(v: FixView) -> [u8] {
+    v.bytes
+}
+
+/// Borrow the value bytes of `span` from `v` without copying.
+@inline
+pub fn FixView.value_bytes(v: FixView, span: FieldSpan) -> [u8] {
+    let n: u64 = v.bytes.len()
+    let hi: u64 = if span.value_end > n { n } else { span.value_end }
+    let lo: u64 = if span.value_start > hi { hi } else { span.value_start }
+    v.bytes[lo..hi]
+}
+
+/// Read the next `FieldSpan` from `v` with zero heap allocations.
+///
+/// Honors all standard FIX raw-data length tags (`90/91`, `93/89`, `95/96`, `212/213`, `354/355`,
+/// etc.), consuming the exact declared byte count for the paired data tag even when the payload
+/// contains embedded `0x01` SOH bytes.
+pub fn FixView.next_field(mut v: FixView) -> Option<FieldSpan> fails { FixError } {
+    if v.pos >= v.end {
+        if v.pending_raw_tag != 0u32 {
+            fail .MissingRawDataField { expected_tag: v.pending_raw_tag, at: v.pos }
+        }
+        return .None
+    }
+
+    let tag_eq: (u32, u64) = scan_tag(v.bytes, v.pos, v.end)?
+    let tag: u32 = tag_eq.0
+    let eq_pos: u64 = tag_eq.1
+    let val_start: u64 = eq_pos + 1u64
+
+    if v.pending_raw_tag != 0u32 {
+        let expected_tag: u32 = v.pending_raw_tag
+        let raw_len: u64 = v.pending_raw_len
+        if tag != expected_tag {
+            fail .MissingRawDataField { expected_tag, at: v.pos }
+        }
+        // Raw payload must lie completely within the message body (strictly before `10=`).
+        let data_limit: u64 = if v.end < v.body_end { v.end } else { v.body_end }
+        if raw_len > data_limit || val_start > data_limit - raw_len {
+            fail .InvalidRawDataLength { tag, at: val_start }
+        }
+        let val_end: u64 = val_start + raw_len
+        if val_end >= data_limit || v.bytes[val_end] != SOH {
+            fail .MissingSoh { at: val_end }
+        }
+        v.pos = val_end + 1u64
+        v.pending_raw_tag = 0u32
+        v.pending_raw_len = 0u64
+        return .Some(FieldSpan { tag, value_start: val_start, value_end: val_end })
+    }
+
+    let scan: u64 = val_start
+    while scan < v.end && v.bytes[scan] != SOH {
+        scan += 1u64
+    }
+    if scan >= v.end {
+        fail .MissingSoh { at: v.end }
+    }
+    if scan == val_start {
+        fail .EmptyValue { tag, at: val_start }
+    }
+
+    if raw_data_tag_for_length(tag) is .Some(data_tag) {
+        let raw_len: u64 = parse_raw_len_span(tag, v.bytes, val_start, scan)?
+        v.pending_raw_tag = data_tag
+        v.pending_raw_len = raw_len
+    }
+
+    v.pos = scan + 1u64
+    .Some(FieldSpan { tag, value_start: val_start, value_end: scan })
+}
+
+/// Search `v` from the beginning of the frame for the first occurrence of `tag` without mutating `v`
+/// and without allocating.
+pub fn FixView.find_tag(v: FixView, tag: u32) -> Option<FieldSpan> fails { FixError } {
+    let cur: FixView = v
+    cur.reset()
+    while true {
+        match cur.next_field()? {
+            .Some(span) => {
+                if span.tag == tag { return .Some(span) }
+            },
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+/// Validate `bytes` as a complete FIX frame and locate the zero-copy `FieldSpan` of the first
+/// occurrence of `tag`, properly skipping over any raw-data payloads containing embedded SOH bytes.
+///
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn find_field_span(bytes: [u8], tag: u32) -> Option<FieldSpan> fails { FixError } {
+    let view: FixView = FixView.parse(bytes)?
+    while true {
+        match view.next_field()? {
+            .Some(span) => {
+                if span.tag == tag { return .Some(span) }
+            },
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+/// Validate both the frame (`8`, `9`, `35`, `BodyLength`, `10`, `CheckSum`) AND every single
+/// `tag=value` field and raw-data length boundary inside `bytes` with zero heap allocations.
+///
+/// Verified under `@budget(max_heap_allocs: 0)`.
+pub fn validate_fix_message(bytes: [u8]) -> FrameMeta fails { FixError } {
+    let meta: FrameMeta = validate_fix_frame(bytes)?
+    let view: FixView = FixView {
+        bytes: bytes[0u64..meta.total_len],
+        body_end: meta.body_end,
+        pos: 0u64,
+        end: meta.total_len,
+        pending_raw_len: 0u64,
+        pending_raw_tag: 0u32,
+        body_start_off: meta.body_start.to_u32(),
+    }
+    while true {
+        match view.next_field()? {
+            .Some(_) => (),
+            .None => break,
+        }
+    }
+    meta
+}
+
+/// Parse one complete FIX TagValue frame from `bytes` into an owned `FixMessage`.
+pub fn parse_fix(bytes: [u8]) -> FixMessage fails { FixError } {
+    let meta: FrameMeta = validate_fix_frame(bytes)?
+    let begin_string: str = decode_str_field_bytes(TAG_BEGIN_STRING, meta.begin_string_span.slice(bytes))?
+    let msg_type: str = decode_str_field_bytes(TAG_MSG_TYPE, meta.msg_type_span.slice(bytes))?
+    let view: FixView = FixView {
+        bytes: bytes[0u64..meta.total_len],
+        body_end: meta.body_end,
+        pos: 0u64,
+        end: meta.total_len,
+        pending_raw_len: 0u64,
+        pending_raw_tag: 0u32,
+        body_start_off: meta.body_start.to_u32(),
+    }
+    let fields: Vec<FixField> = Vec.with_capacity<FixField>(16u64)
+
+    while true {
+        match view.next_field()? {
+            .Some(span) => {
+                let raw: Vec<u8> = span.value_slice(bytes).to_vec()
+                fields.push(FixField { tag: span.tag, value: raw })
+            },
+            .None => break,
+        }
+    }
+
+    FixMessage { begin_string, msg_type, fields }
+}
+
+/// Parse one complete FIX TagValue frame from a UTF-8 `str`.
+pub fn parse_fix_str(s: str) -> FixMessage fails { FixError } {
+    parse_fix(s)?
+}
+
+/// Parse all complete validated FIX frames from a concatenated TCP stream buffer `buf`.
+///
+/// Returns `(messages, consumed_bytes)` where `consumed_bytes <= buf.len()` marks the start
+/// of any incomplete trailing frame left in `buf`. Fails on the first invalid frame.
+pub fn parse_fix_stream(buf: [u8]) -> (Vec<FixMessage>, u64) fails { FixError } {
+    let msgs: Vec<FixMessage> = Vec.new<FixMessage>()
+    let pos: u64 = 0u64
+    let n: u64 = buf.len()
+    while pos < n {
+        match next_frame_len(buf[pos..n]) {
+            .Complete(flen) => {
+                let msg: FixMessage = parse_fix(buf[pos..pos + flen])?
+                msgs.push(move msg)
+                pos += flen
+            },
+            .Incomplete => break,
+            .Invalid(err) => fail err,
+        }
+    }
+    (msgs, pos)
+}

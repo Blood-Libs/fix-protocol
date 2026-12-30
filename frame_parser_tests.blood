@@ -1,0 +1,472 @@
+/// Unit and conformance tests for FIX TagValue framing, CheckSum (tag 10), BodyLength (tag 9),
+/// TCP stream framing, raw-data length-prefixed binary payloads with embedded SOH (`0x01`),
+/// zero-copy `FixView`, `FixMessage` typed accessors, and strict negative/rejection cases.
+namespace fix_protocol
+
+/// Helper: build a canonical wire frame from `begin_string` and a pipe-delimited body (`35=...`).
+priv fn make_raw_frame(begin_string: str, pipe_body: str) -> Vec<u8> {
+    let body_wire: Vec<u8> = pretty_to_wire(pipe_body)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body_wire.len() + 32u64)
+    out.push_str("8=")
+    out.push_str(begin_string)
+    out.push_byte(SOH)
+    out.push_str("9=")
+    out.push_u64(body_wire.len())
+    out.push_byte(SOH)
+    out.push_bytes(body_wire.view_of())
+    let cs: u8 = compute_checksum(out.view_of())
+    let c: u64 = cs.to_u64()
+    out.push_str("10=")
+    out.push_byte((48u64 + (c / 100u64)).to_u8())
+    out.push_byte((48u64 + ((c / 10u64) % 10u64)).to_u8())
+    out.push_byte((48u64 + (c % 10u64)).to_u8())
+    out.push_byte(SOH)
+    out.into_vec()
+}
+
+test "frame & parse: real FIX 4.2 Logon (35=A) and Heartbeat (35=0) with exact checksums" {
+    // Classic FIX 4.2 Logon
+    let logon_wire: Vec<u8> = make_raw_frame(
+        "FIX.4.2",
+        "35=A|49=BUY_SIDE|56=SELL_SIDE|34=1|52=20261230-14:00:00.000|98=0|108=30|141=Y|",
+    )
+    let meta: FrameMeta = validate_fix_frame(logon_wire.view_of())?
+    assert std.bytes.eq(meta.begin_string_span.slice(logon_wire.view_of()), "FIX.4.2")
+    assert std.bytes.eq(meta.msg_type_span.slice(logon_wire.view_of()), "A")
+    assert meta.total_len == logon_wire.len()
+    assert meta.body_end - meta.body_start == 78u64
+
+    let msg: FixMessage = parse_fix(logon_wire.view_of())?
+    assert msg.begin_string == "FIX.4.2"
+    assert msg.msg_type == "A"
+    assert msg.get_str(TAG_SENDER_COMP_ID)? == .Some("BUY_SIDE")
+    assert msg.get_str(TAG_TARGET_COMP_ID)? == .Some("SELL_SIDE")
+    assert msg.get_u64(TAG_MSG_SEQ_NUM)? == .Some(1u64)
+    assert msg.get_i64(TAG_HEART_BT_INT)? == .Some(30i64)
+    assert msg.get_bool(TAG_RESET_SEQ_NUM_FLAG)? == .Some(true)
+    assert msg.get_utc_timestamp(TAG_SENDING_TIME)? == .Some(UtcTimestamp.parse("20261230-14:00:00.000")?)
+    assert msg.has_tag(TAG_CHECKSUM)
+    assert !msg.has_tag(TAG_TEST_REQ_ID)
+
+    // Classic FIX 4.4 Heartbeat with TestReqID
+    let hb_wire: Vec<u8> = make_raw_frame(
+        "FIX.4.4",
+        "35=0|49=EXCH|56=CLIENT|34=42|52=20261230-14:00:30|112=TEST-001|",
+    )
+    let hb: FixMessage = parse_fix(hb_wire.view_of())?
+    assert hb.begin_string == "FIX.4.4"
+    assert hb.msg_type == "0"
+    assert hb.get_str(TAG_TEST_REQ_ID)? == .Some("TEST-001")
+    assert hb.get_u64(TAG_MSG_SEQ_NUM)? == .Some(42u64)
+    assert hb.get_utc_timestamp(TAG_SENDING_TIME)? == .Some(UtcTimestamp.parse("20261230-14:00:30")?)
+}
+
+test "frame & parse: FIX 4.4 NewOrderSingle (35=D) and ExecutionReport (35=8) with exact decimals" {
+    let nos_wire: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_SENDER_COMP_ID, "ALGO1")
+        .set_str(TAG_TARGET_COMP_ID, "NASDAQ")
+        .set_u64(TAG_MSG_SEQ_NUM, 101u64)
+        .set_str(TAG_SENDING_TIME, "20261230-14:30:05.123456")
+        .set_str(TAG_CL_ORD_ID, "CL-20261230-0001")
+        .set_str(TAG_ACCOUNT, "ACCT-99")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_char(TAG_SIDE, 49u8) // Buy
+        .set_str(TAG_TRANSACT_TIME, "20261230-14:30:05.123456")
+        .set_decimal(TAG_ORDER_QTY, FixDecimal.parse("250")?)
+        .set_char(TAG_ORD_TYPE, 50u8) // Limit
+        .set_decimal(TAG_PRICE, FixDecimal.parse("189.4550")?)
+        .set_char(TAG_TIME_IN_FORCE, 48u8) // Day
+        .set_str(TAG_CURRENCY, "USD")
+        .build()?
+
+    let nos: FixMessage = parse_fix(nos_wire.view_of())?
+    assert nos.begin_string == "FIX.4.4"
+    assert nos.msg_type == "D"
+    assert nos.get_str(TAG_SYMBOL)? == .Some("AAPL")
+    assert nos.get_char(TAG_SIDE)? == .Some(49u8)
+    assert nos.get_char(TAG_ORD_TYPE)? == .Some(50u8)
+    let px: FixDecimal = nos.get_decimal_scaled(TAG_PRICE)? ?? FixDecimal.zero()
+    assert px.mantissa == 1894550i64
+    assert px.scale == 4u8
+    assert px.format() == "189.4550"
+
+    let qty: FixDecimal = nos.get_decimal_scaled(TAG_ORDER_QTY)? ?? FixDecimal.zero()
+    let notional: FixDecimal = px.mul(qty)?
+    assert notional == FixDecimal.parse("47363.75")?
+
+    // ExecutionReport (35=8) partial fill
+    let exec_wire: Vec<u8> = FixBuilder.new("FIX.4.4", "8")
+        .set_str(TAG_SENDER_COMP_ID, "NASDAQ")
+        .set_str(TAG_TARGET_COMP_ID, "ALGO1")
+        .set_u64(TAG_MSG_SEQ_NUM, 500u64)
+        .set_str(TAG_ORDER_ID, "EXCH-778899")
+        .set_str(TAG_CL_ORD_ID, "CL-20261230-0001")
+        .set_str(TAG_EXEC_ID, "EXEC-001")
+        .set_char(TAG_EXEC_TYPE, 70u8) // Trade ('F')
+        .set_char(TAG_ORD_STATUS, 49u8) // PartiallyFilled ('1')
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_char(TAG_SIDE, 49u8)
+        .set_decimal(TAG_LAST_QTY, FixDecimal.parse("100")?)
+        .set_decimal(TAG_LAST_PX, FixDecimal.parse("189.4500")?)
+        .set_decimal(TAG_CUM_QTY, FixDecimal.parse("100")?)
+        .set_decimal(TAG_LEAVES_QTY, FixDecimal.parse("150")?)
+        .set_decimal(TAG_AVG_PX, FixDecimal.parse("189.4500")?)
+        .build()?
+
+    let er: FixMessage = parse_fix(exec_wire.view_of())?
+    assert er.msg_type == "8"
+    assert er.get_char(TAG_EXEC_TYPE)? == .Some(70u8)
+    assert er.get_char(TAG_ORD_STATUS)? == .Some(49u8)
+    assert er.get_decimal_scaled(TAG_LEAVES_QTY)? == .Some(FixDecimal.parse("150")?)
+    assert er.get_decimal_scaled(TAG_AVG_PX)? == .Some(FixDecimal.parse("189.45")?)
+}
+
+test "frame & parse: FIXT.1.1 / FIX 5.0 SP2 TradeCaptureReport (35=AE) with 2-char MsgType" {
+    let wire: Vec<u8> = FixBuilder.new("FIXT.1.1", "AE")
+        .set_str(TAG_APPL_VER_ID, "9") // FIX50SP2
+        .set_str(TAG_SENDER_COMP_ID, "CLR_HOUSE")
+        .set_str(TAG_TARGET_COMP_ID, "BROKER_A")
+        .set_u64(TAG_MSG_SEQ_NUM, 77u64)
+        .set_str(TAG_SENDING_TIME, "20261230-15:45:12.123456789")
+        .set_str(TAG_SYMBOL, "ESZ6")
+        .set_decimal(TAG_LAST_PX, FixDecimal.parse("5982.25")?)
+        .set_decimal(TAG_LAST_QTY, FixDecimal.parse("10")?)
+        .build()?
+
+    let meta: FrameMeta = validate_fix_frame(wire.view_of())?
+    assert std.bytes.eq(meta.begin_string_span.slice(wire.view_of()), "FIXT.1.1")
+    assert std.bytes.eq(meta.msg_type_span.slice(wire.view_of()), "AE")
+
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert msg.begin_string == "FIXT.1.1"
+    assert msg.msg_type == "AE"
+    assert msg_type_name(msg.msg_type) == .Some("TradeCaptureReport")
+    let ts: UtcTimestamp = msg.get_utc_timestamp(TAG_SENDING_TIME)? ?? UtcTimestamp.parse("20000101-00:00:00")?
+    assert ts.frac_digits == 9u8
+    assert ts.nanos == 123_456_789u32
+    assert ts.format() == "20261230-15:45:12.123456789"
+}
+
+test "raw data fields: RawData (95/96), SecureData (90/91), XmlData (212/213), EncodedText (354/355), Signature (93/89) with embedded SOH" {
+    // Binary payload deliberately containing embedded SOH (0x01), fake tags `\x01999=SPOOF\x01`,
+    // fake trailer `\x0110=000\x01`, NUL (0x00), and non-UTF8 bytes (0xFF, 0xFE)!
+    let raw_payload: Vec<u8> = [
+        0u8, 1u8, 57u8, 57u8, 57u8, 61u8, 83u8, 80u8, 79u8, 79u8, 70u8, 1u8,
+        49u8, 48u8, 61u8, 48u8, 48u8, 48u8, 1u8, 255u8, 254u8, 1u8, 42u8,
+    ]
+    let xml_payload: Vec<u8> = [
+        60u8, 114u8, 111u8, 111u8, 116u8, 62u8, 1u8, 60u8, 47u8, 114u8, 111u8, 111u8, 116u8, 62u8,
+    ]
+    let enc_text: Vec<u8> = [1u8, 65u8, 1u8, 66u8, 1u8]
+    let sig_bytes: Vec<u8> = [222u8, 173u8, 1u8, 190u8, 239u8]
+
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "A")
+        .set_str(TAG_SENDER_COMP_ID, "SEC_CLI")
+        .set_str(TAG_TARGET_COMP_ID, "SEC_SRV")
+        .set_u64(TAG_MSG_SEQ_NUM, 1u64)
+        .set_raw_data(TAG_RAW_DATA_LENGTH, TAG_RAW_DATA, raw_payload.view_of())
+        .set_raw_data(TAG_XML_DATA_LEN, TAG_XML_DATA, xml_payload.view_of())
+        .set_raw_data(TAG_ENCODED_TEXT_LEN, TAG_ENCODED_TEXT, enc_text.view_of())
+        .set_raw_data(TAG_SECURE_DATA_LEN, TAG_SECURE_DATA, []) // zero-length raw data!
+        .set_str(TAG_TEXT, "AFTER_RAW")
+        .set_raw_data(TAG_SIGNATURE_LENGTH, TAG_SIGNATURE, sig_bytes.view_of())
+        .build()?
+
+    // Zero-copy find_field_span MUST NOT be fooled by fake `\x01999=SPOOF\x01` embedded inside RawData!
+    assert find_field_span(wire.view_of(), 999u32)? == .None
+    let text_span: FieldSpan = find_field_span(wire.view_of(), TAG_TEXT)? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+    assert std.bytes.eq(text_span.value_slice(wire.view_of()), "AFTER_RAW")
+
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert msg.get_u64(TAG_RAW_DATA_LENGTH)? == .Some(raw_payload.len())
+    assert msg.get_bytes_cloned(TAG_RAW_DATA) == .Some(raw_payload)
+    assert msg.get_bytes_cloned(TAG_XML_DATA) == .Some(xml_payload)
+    assert msg.get_bytes_cloned(TAG_ENCODED_TEXT) == .Some(enc_text)
+    assert msg.get_u64(TAG_SECURE_DATA_LEN)? == .Some(0u64)
+    assert msg.get_bytes_cloned(TAG_SECURE_DATA) == .Some(Vec.new<u8>())
+    assert msg.get_str(TAG_TEXT)? == .Some("AFTER_RAW")
+    assert msg.get_bytes_cloned(TAG_SIGNATURE) == .Some(sig_bytes)
+    assert !msg.has_tag(999u32)
+
+    // Trying to read non-UTF8 RawData as UTF-8 fails cleanly with InvalidUtf8 { tag: 96 }
+    assert (try msg.get_str(TAG_RAW_DATA)) == .Err(.InvalidUtf8 { tag: TAG_RAW_DATA })
+}
+
+test "stream framing: multiple concatenated frames + partial trailing frame" {
+    let f1: Vec<u8> = FixBuilder.new("FIX.4.4", "0")
+        .set_str(TAG_SENDER_COMP_ID, "A")
+        .set_str(TAG_TARGET_COMP_ID, "B")
+        .set_u64(TAG_MSG_SEQ_NUM, 1u64)
+        .build()?
+    let f2: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_SENDER_COMP_ID, "A")
+        .set_str(TAG_TARGET_COMP_ID, "B")
+        .set_u64(TAG_MSG_SEQ_NUM, 2u64)
+        .set_str(TAG_CL_ORD_ID, "O-2")
+        .set_str(TAG_SYMBOL, "MSFT")
+        .set_char(TAG_SIDE, 49u8)
+        .set_decimal(TAG_PRICE, FixDecimal.parse("420.50")?)
+        .build()?
+    let f3: Vec<u8> = FixBuilder.new("FIX.4.4", "5")
+        .set_str(TAG_SENDER_COMP_ID, "A")
+        .set_str(TAG_TARGET_COMP_ID, "B")
+        .set_u64(TAG_MSG_SEQ_NUM, 3u64)
+        .set_str(TAG_TEXT, "Normal logout")
+        .build()?
+
+    // Concatenate f1 + f2 + first half of f3 (incomplete tail!)
+    let stream: std.bytes.Bytes = std.bytes.Bytes.with_capacity(f1.len() + f2.len() + f3.len())
+    stream.push_bytes(f1.view_of())
+    stream.push_bytes(f2.view_of())
+    let partial_len: u64 = f3.len() / 2u64
+    stream.push_bytes(f3.view_of()[0u64..partial_len])
+
+    let buf: [u8] = stream.view_of()
+    assert next_frame_len(buf) == .Complete(f1.len())
+    assert next_frame_len(buf[f1.len()..buf.len()]) == .Complete(f2.len())
+    assert next_frame_len(buf[f1.len() + f2.len()..buf.len()]) == .Incomplete
+
+    let split_res: (Vec<Span>, u64) = split_frames(buf)?
+    assert split_res.0.len() == 2u64
+    assert split_res.1 == f1.len() + f2.len()
+
+    let parsed: (Vec<FixMessage>, u64) = parse_fix_stream(buf)?
+    assert parsed.0.len() == 2u64
+    assert parsed.1 == f1.len() + f2.len()
+    assert parsed.0[0u64].msg_type == "0"
+    assert parsed.0[1u64].msg_type == "D"
+    assert parsed.0[1u64].get_str(TAG_SYMBOL)? == .Some("MSFT")
+
+    // Now append the remaining bytes of f3 and confirm all 3 frames parse cleanly
+    stream.push_bytes(f3.view_of()[partial_len..f3.len()])
+    let parsed_all: (Vec<FixMessage>, u64) = parse_fix_stream(stream.view_of())?
+    assert parsed_all.0.len() == 3u64
+    assert parsed_all.1 == stream.len()
+    assert parsed_all.0[2u64].msg_type == "5"
+    assert parsed_all.0[2u64].get_str(TAG_TEXT)? == .Some("Normal logout")
+}
+
+test "FixView: zero-copy sequential iteration (full frame & body-only) + find_tag" {
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_CL_ORD_ID, "ID1")
+        .set_str(TAG_SYMBOL, "NVDA")
+        .set_str(TAG_CL_ORD_ID, "ID2") // test repeated tag visibility
+        .build()?
+
+    let wire_b: [u8] = wire.view_of()
+    let view: FixView = FixView.parse(wire_b)?
+    let tags: Vec<u32> = Vec.new<u32>()
+    while true {
+        match view.next_field()? {
+            .Some(sp) => tags.push(sp.tag),
+            .None => break,
+        }
+    }
+    assert tags == [8u32, 9u32, 35u32, 11u32, 55u32, 11u32, 10u32]
+
+    // find_tag does not depend on cursor position
+    let sym_sp: FieldSpan = view.find_tag(TAG_SYMBOL)? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+    let sym_val: [u8] = view.value_bytes(sym_sp)
+    assert std.bytes.eq(sym_val, "NVDA")
+
+    // Body-only view excludes 8, 9, and 10
+    let body_view: FixView = FixView.parse_body(wire.view_of())?
+    let body_tags: Vec<u32> = Vec.new<u32>()
+    while true {
+        match body_view.next_field()? {
+            .Some(sp) => body_tags.push(sp.tag),
+            .None => break,
+        }
+    }
+    assert body_tags == [35u32, 11u32, 55u32, 11u32]
+
+    // get_all / get_all_str preserve duplicate tag order
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert msg.get_all_str(TAG_CL_ORD_ID)? == ["ID1", "ID2"]
+}
+
+test "rejection cases: invalid checksum, wrong BodyLength, broken 8/9/35 order, bad tags, empty value, dangling raw len" {
+    // 1. Empty input
+    assert (try validate_fix_frame([])) == .Err(.Empty)
+
+    // 2. Wrong CheckSum
+    let valid: Vec<u8> = FixBuilder.new("FIX.4.4", "0")
+        .set_str(TAG_SENDER_COMP_ID, "A")
+        .set_str(TAG_TARGET_COMP_ID, "B")
+        .set_u64(TAG_MSG_SEQ_NUM, 1u64)
+        .build()?
+    let bad_cs: Vec<u8> = valid.clone()
+    let cs_idx: u64 = bad_cs.len() - 2u64
+    bad_cs[cs_idx] = if bad_cs[cs_idx] == 48u8 { 49u8 } else { 48u8 }
+    let r_cs: Result<FrameMeta, FixError> = try validate_fix_frame(bad_cs.view_of())
+    assert r_cs is .Err(.ChecksumMismatch { .. })
+
+    // 3. Invalid CheckSum format (>255 or non-3-digit)
+    let bad_cs_fmt: Vec<u8> = pretty_to_wire("8=FIX.4.4|9=5|35=0|10=256|")
+    assert (try validate_fix_frame(bad_cs_fmt.view_of())) is .Err(.InvalidChecksumFormat { .. })
+    let bad_cs_short: Vec<u8> = pretty_to_wire("8=FIX.4.4|9=5|35=0|10=12|")
+    assert (try validate_fix_frame(bad_cs_short.view_of())) is .Err(.TruncatedFrame { .. })
+
+    // 4. BodyLength mismatch (too large and too small on complete frames)
+    let bad_len_big: Vec<u8> = pretty_to_wire("8=FIX.4.4|9=99|35=0|49=A|10=000|")
+    assert (try validate_fix_frame(bad_len_big.view_of())) == .Err(.BodyLengthMismatch { declared: 99u64, actual: 10u64 })
+    let bad_len_small: Vec<u8> = pretty_to_wire("8=FIX.4.4|9=6|35=0|49=A|10=000|")
+    assert (try validate_fix_frame(bad_len_small.view_of())) == .Err(.BodyLengthMismatch { declared: 6u64, actual: 10u64 })
+
+    // 5. Broken 8 / 9 / 35 ordering
+    let missing_8: Vec<u8> = pretty_to_wire("9=5|8=FIX.4.4|35=0|10=000|")
+    assert (try validate_fix_frame(missing_8.view_of())) is .Err(.MissingBeginString { .. })
+    let bad_8_val: Vec<u8> = pretty_to_wire("8=HTTP/1.1|9=5|35=0|10=000|")
+    assert (try validate_fix_frame(bad_8_val.view_of())) is .Err(.InvalidBeginString { .. })
+    let missing_9: Vec<u8> = pretty_to_wire("8=FIX.4.4|35=0|9=5|10=000|")
+    assert (try validate_fix_frame(missing_9.view_of())) is .Err(.MissingBodyLength { .. })
+    let missing_35: Vec<u8> = make_raw_frame("FIX.4.4", "49=A|35=0|")
+    assert (try validate_fix_frame(missing_35.view_of())) is .Err(.MissingMsgType { .. })
+
+    // 6. Trailing bytes in single-frame validate_fix_frame
+    let two: std.bytes.Bytes = std.bytes.Bytes.with_capacity(valid.len() * 2u64)
+    two.push_bytes(valid.view_of())
+    two.push_bytes(valid.view_of())
+    assert (try validate_fix_frame(two.view_of())) == .Err(.TrailingBytes { at: valid.len() })
+
+    // 7. Non-numeric tag, leading-zero tag, tag 0, missing '='
+    let non_num_tag: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|ABC=1|")
+    assert (try parse_fix(non_num_tag.view_of())) is .Err(.InvalidTag { .. })
+    let leading_zero_tag: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|049=A|")
+    assert (try parse_fix(leading_zero_tag.view_of())) is .Err(.InvalidTag { .. })
+    let zero_tag: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|0=A|")
+    assert (try parse_fix(zero_tag.view_of())) is .Err(.InvalidTag { .. })
+    let no_eq: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|49SENDER|")
+    assert (try parse_fix(no_eq.view_of())) is .Err(.InvalidTag { .. })
+    let no_eq_soh: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|49|")
+    assert (try parse_fix(no_eq_soh.view_of())) is .Err(.MissingEquals { .. })
+
+    // 8. Empty value on normal tag
+    let empty_val: Vec<u8> = make_raw_frame("FIX.4.4", "35=0|49=|")
+    assert (try parse_fix(empty_val.view_of())) is .Err(.EmptyValue { tag: 49u32, .. })
+
+    // 9. Dangling RawDataLength (95 without 96) and wrong raw data length
+    let dangling_raw: Vec<u8> = make_raw_frame("FIX.4.4", "35=A|95=4|49=SENDER|")
+    assert (try parse_fix(dangling_raw.view_of())) is .Err(.MissingRawDataField { expected_tag: 96u32, .. })
+    let bad_raw_len: Vec<u8> = make_raw_frame("FIX.4.4", "35=A|95=abc|96=hi|")
+    assert (try parse_fix(bad_raw_len.view_of())) is .Err(.InvalidRawDataLength { tag: 95u32, .. })
+    let overrun_raw_len: Vec<u8> = make_raw_frame("FIX.4.4", "35=A|95=99|96=short|")
+    assert (try parse_fix(overrun_raw_len.view_of())) is .Err(.InvalidRawDataLength { tag: 96u32, .. })
+}
+
+test "typed getters: invalid bool, char, i64, u64 errors" {
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "D")
+        .set_str(TAG_POSS_DUP_FLAG, "YES")
+        .set_str(TAG_SIDE, "BUY")
+        .set_str(TAG_MSG_SEQ_NUM, "-5")
+        .set_str(TAG_HEART_BT_INT, "not_an_int")
+        .build()?
+    let msg: FixMessage = parse_fix(wire.view_of())?
+    assert (try msg.get_bool(TAG_POSS_DUP_FLAG)) == .Err(.InvalidBool { tag: TAG_POSS_DUP_FLAG })
+    assert (try msg.get_char(TAG_SIDE)) == .Err(.InvalidChar { tag: TAG_SIDE })
+    assert (try msg.get_u64(TAG_MSG_SEQ_NUM)) == .Err(.InvalidInt { tag: TAG_MSG_SEQ_NUM })
+    assert (try msg.get_i64(TAG_HEART_BT_INT)) == .Err(.InvalidInt { tag: TAG_HEART_BT_INT })
+    assert msg.get_i64(TAG_MSG_SEQ_NUM)? == .Some(-5i64)
+}
+
+test "spec vectors: hand-verified FIX 4.2 checksums (minimal Heartbeat 10=161 and canonical PHLX ExecutionReport 10=128)" {
+    // Minimal FIX 4.2 Heartbeat: sum("8=FIX.4.2\x019=5\x0135=0\x01") = 929; 929 % 256 = 161
+    let min_hb: Vec<u8> = pretty_to_wire("8=FIX.4.2|9=5|35=0|10=161|")
+    let meta_hb: FrameMeta = validate_fix_frame(min_hb.view_of())?
+    assert meta_hb.checksum == 161u8
+    assert meta_hb.body_end - meta_hb.body_start == 5u64
+    let parsed_hb: FixMessage = parse_fix(min_hb.view_of())?
+    assert parsed_hb.begin_string == "FIX.4.2"
+    assert parsed_hb.msg_type == "0"
+    assert parsed_hb.field_count() == 4u64
+
+    // Canonical public FIX 4.2 ExecutionReport vector (`10=128`, BodyLength=178)
+    let phlx_wire: Vec<u8> = pretty_to_wire(
+        "8=FIX.4.2|9=178|35=8|49=PHLX|56=PERS|52=20071123-05:30:00.000|11=ATOMNOCCC9990900|20=3|150=E|39=E|55=MSFT|167=CS|54=1|38=15|40=2|44=15|58=PHLX EQUITY TESTING|59=0|47=C|32=0|31=0|151=15|14=0|6=0|10=128|",
+    )
+    let meta_phlx: FrameMeta = validate_fix_frame(phlx_wire.view_of())?
+    assert meta_phlx.checksum == 128u8
+    assert meta_phlx.body_end - meta_phlx.body_start == 178u64
+
+    let phlx: FixMessage = parse_fix(phlx_wire.view_of())?
+    assert phlx.begin_string == "FIX.4.2"
+    assert phlx.msg_type == "8"
+    assert phlx.get_str(TAG_SENDER_COMP_ID)? == .Some("PHLX")
+    assert phlx.get_str(TAG_TARGET_COMP_ID)? == .Some("PERS")
+    assert phlx.get_str(TAG_CL_ORD_ID)? == .Some("ATOMNOCCC9990900")
+    assert phlx.get_str(TAG_SYMBOL)? == .Some("MSFT")
+    assert phlx.get_decimal_scaled(TAG_ORDER_QTY)? == .Some(FixDecimal.from_i64(15i64))
+    assert phlx.get_decimal_scaled(TAG_PRICE)? == .Some(FixDecimal.from_i64(15i64))
+    assert phlx.get_str(TAG_TEXT)? == .Some("PHLX EQUITY TESTING")
+    assert phlx.get_decimal_scaled(TAG_LEAVES_QTY)? == .Some(FixDecimal.from_i64(15i64))
+}
+
+test "session & order lifecycle messages: TestRequest (1), ResendRequest (2), Reject (3), SequenceReset (4), Cancel (F), Replace (G)" {
+    let test_req: FixMessage = FixBuilder.new("FIX.4.4", "1")
+        .set_str(TAG_TEST_REQ_ID, "PING-99")
+        .build_message()?
+    assert test_req.get_str(TAG_TEST_REQ_ID)? == .Some("PING-99")
+
+    let resend: FixMessage = FixBuilder.new("FIX.4.4", "2")
+        .set_u64(TAG_BEGIN_SEQ_NO, 10u64)
+        .set_u64(TAG_END_SEQ_NO, 0u64)
+        .build_message()?
+    assert resend.get_u64(TAG_BEGIN_SEQ_NO)? == .Some(10u64)
+    assert resend.get_u64(TAG_END_SEQ_NO)? == .Some(0u64)
+
+    let rej: FixMessage = FixBuilder.new("FIX.4.4", "3")
+        .set_u64(TAG_REF_SEQ_NUM, 14u64)
+        .set_u64(TAG_REF_TAG_ID, 44u64)
+        .set_str(TAG_REF_MSG_TYPE, "D")
+        .set_u64(TAG_SESSION_REJECT_REASON, 5u64)
+        .build_message()?
+    assert rej.get_u64(TAG_REF_TAG_ID)? == .Some(44u64)
+
+    let seq_rst: FixMessage = FixBuilder.new("FIX.4.4", "4")
+        .set_bool(TAG_GAP_FILL_FLAG, true)
+        .set_u64(TAG_NEW_SEQ_NO, 25u64)
+        .build_message()?
+    assert seq_rst.get_bool(TAG_GAP_FILL_FLAG)? == .Some(true)
+    assert seq_rst.get_u64(TAG_NEW_SEQ_NO)? == .Some(25u64)
+
+    let cxl: FixMessage = FixBuilder.new("FIX.4.4", "F")
+        .set_str(TAG_ORIG_CL_ORD_ID, "ORD-1")
+        .set_str(TAG_CL_ORD_ID, "CXL-1")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_char(TAG_SIDE, 49u8)
+        .build_message()?
+    assert cxl.get_str(TAG_ORIG_CL_ORD_ID)? == .Some("ORD-1")
+
+    let rpl: FixMessage = FixBuilder.new("FIX.4.4", "G")
+        .set_str(TAG_ORIG_CL_ORD_ID, "ORD-1")
+        .set_str(TAG_CL_ORD_ID, "RPL-1")
+        .set_str(TAG_SYMBOL, "AAPL")
+        .set_char(TAG_SIDE, 49u8)
+        .set_decimal(TAG_PRICE, FixDecimal.parse("191.25")?)
+        .build_message()?
+    assert rpl.get_decimal(TAG_PRICE)? == .Some(FixDecimal.parse("191.25")?)
+}
+
+test "FixView: reset, reset_to_body, as_bytes, and FixError.format diagnostics" {
+    let wire: Vec<u8> = FixBuilder.new("FIX.4.4", "0")
+        .set_str(TAG_SENDER_COMP_ID, "S")
+        .set_str(TAG_TARGET_COMP_ID, "T")
+        .build()?
+    let wire_b: [u8] = wire.view_of()
+    let view: FixView = FixView.parse(wire_b)?
+    assert view.as_bytes().len() == wire.len()
+    let f0: FieldSpan = view.next_field()? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+    assert f0.tag == TAG_BEGIN_STRING
+    view.reset_to_body()
+    let fb: FieldSpan = view.next_field()? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+    assert fb.tag == TAG_MSG_TYPE
+    view.reset()
+    let fr: FieldSpan = view.next_field()? ?? FieldSpan { tag: 0u32, value_start: 0u64, value_end: 0u64 }
+    assert fr.tag == TAG_BEGIN_STRING
+
+    // Verify human-readable error formatting is non-empty and contextual
+    assert FixError.Empty.format().contains("empty")
+    assert FixError.ChecksumMismatch { expected: 42u8, actual: 99u8 }.format().contains("42")
+    assert FixError.BodyLengthMismatch { declared: 10u64, actual: 20u64 }.format().contains("10")
+    assert FixError.MissingGroupDelimiter { count_tag: 268u32, expected_tag: 269u32, found_tag: 270u32 }.format().contains("269")
+}
