@@ -1,5 +1,9 @@
 # `fix_protocol`
 
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/fix-protocol@v0.1.0 --name fix_protocol` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
 Pure Blood `v0.0.26` **FIX TagValue Wire Protocol** library implementing **FIX 4.2**, **FIX 4.4**, **FIX 5.0 SP2**, and **FIXT.1.1** framing, parsing, repeating groups, exact financial decimals, UTC timestamps, standard FIX dictionary, canonical builder, and RFC 8259 JSON export.
 
 - **Zero capabilities (`caps: []`)**, **0 `unsafe`**, **0 external dependencies** (Blood `std` only).
@@ -113,6 +117,27 @@ let json_enriched: str = fix_protocol.to_json(msg) // RFC 8259 JSON with FIX dic
 - **TagValue wire encoding focus:** Covers FIX TagValue encoding (`FIX.4.2`, `FIX.4.4`, `FIX.5.0SP2`, `FIXT.1.1`). Binary encodings such as FIX SBE (Simple Binary Encoding) and FAST compression are separate standards outside the scope of `v0.1.0`.
 - **Stateless protocol core:** Deliberately excludes TCP sockets, session state machines (heartbeat timers, sequence-number persistence, resend queues), and TLS transport so the package remains 100% pure (`caps: []`) and `wasm32-unknown-unknown` compatible.
 - **Custom vendor raw-data pairs:** Built-in length/data pairing recognizes all 18 standard FIX pairs; custom vendor length tags (5000+) would require a custom registry parameter in a future release.
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `ironfix-tagvalue` 0.6.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`15833184430564066695`), ABBA interleaving, and `5×` liveness gates. Full harness and all 100 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 89-fix-protocol Benchmark Workload (FIX 4.4 TagValue Stream Framing, CheckSum Validation & Zero-Copy Decode)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.082 ms/call | 0.149 ms/call | **Blood 1.82× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1596 KiB | 1952 KiB | -18% |
+| **Native ELF binary** (stripped release) | 148.2 KiB | 312.1 KiB | -53% |
+| **Release build time** (cold) | 1.2s | 11.0s | 9.2× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.132 ms/call | 0.228 ms/call | **Blood 1.74× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 8.3 KiB / **3.8 KiB** | 29.5 KiB / 12.2 KiB | -69% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 5.6 KiB / **3.0 KiB** | 27.0 KiB / 12.2 KiB | -75% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=25 executed=25 passed=25 failed=0 skipped=0 refused=0` (0.89s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 1.82× faster natively** (`0.082 ms` vs `0.149 ms`) and **Blood is 1.74× faster in WASM32** (-75% `Oz` gz), with `0 unsafe`, `caps: []`, -53% native ELF, and -18% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
 
 ## License
 
