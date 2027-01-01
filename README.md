@@ -1,8 +1,18 @@
 # `fix_protocol`
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/fix-protocol@v0.1.0 --name fix_protocol` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/fix-protocol/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/fix-protocol/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/fix-protocol@v0.1.0 --name fix_protocol`
+> **Docs & Benchmarks:** [blood-libs.github.io/fix-protocol/](https://blood-libs.github.io/fix-protocol/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Compression & Integrity
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.082 ms | 0.149 ms | **Blood 1.82× faster** |
+| WASM32 `Oz` gz | 3.0 KiB | 12.2 KiB | -75% |
+| Native ELF / RSS | 148.2 KiB / 1596 KiB | 312.1 KiB / 1952 KiB | -53% ELF |
+| LLVM Tests | 25/25 passed (0.89s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Pure Blood `v0.0.26` **FIX TagValue Wire Protocol** library implementing **FIX 4.2**, **FIX 4.4**, **FIX 5.0 SP2**, and **FIXT.1.1** framing, parsing, repeating groups, exact financial decimals, UTC timestamps, standard FIX dictionary, canonical builder, and RFC 8259 JSON export.
 
@@ -121,7 +131,7 @@ let json_enriched: str = fix_protocol.to_json(msg) // RFC 8259 JSON with FIX dic
 <!-- blood-libs:benchmarks:start -->
 ## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
 
-Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `ironfix-tagvalue` 0.6.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`15833184430564066695`), ABBA interleaving, and `5×` liveness gates. Full harness and all 100 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `ironfix-tagvalue` 0.6.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`15833184430564066695`), ABBA interleaving, and `5×` liveness gates. Full harness and all 340 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
 
 **Workload:** 89-fix-protocol Benchmark Workload (FIX 4.4 TagValue Stream Framing, CheckSum Validation & Zero-Copy Decode)
 
