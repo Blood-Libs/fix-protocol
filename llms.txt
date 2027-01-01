@@ -1,0 +1,28 @@
+# fix-protocol (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) FIX 4.2/4.4/5.0/FIXT.1.1 financial messaging SOH wire parser, zero-alloc BodyLength/CheckSum validator, repeating groups, and builder
+
+- Version: v0.1.0
+- Package name: fix_protocol
+- Install: `blood pkg add github:Blood-Libs/fix-protocol@v0.1.0 --name fix_protocol`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Wire & Network Protocols
+- Repository: https://github.com/Blood-Libs/fix-protocol
+- Docs: https://blood-libs.github.io/fix-protocol/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.082 ms vs Rust 0.149 ms (1.82x Rust/Blood)
+- WASM32: Blood 0.132 ms vs Rust 0.228 ms
+- Native ELF: Blood 148.2 KiB vs Rust 312.1 KiB (-53%)
+- Peak RSS: Blood 1596 KiB vs Rust 1952 KiB (-18%)
+
+## Modules (7 source files, 4589 LOC, 40 pub fn)
+- `builder.blood` (455 LOC, 4 pub fn, 1 pub types)
+- `dict.blood` (1227 LOC, 13 pub fn, 169 pub types)
+- `error.blood` (111 LOC, 0 pub fn, 3 pub types)
+- `frame.blood` (434 LOC, 8 pub fn, 4 pub types)
+- `groups.blood` (481 LOC, 10 pub fn, 3 pub types)
+- `message.blood` (242 LOC, 0 pub fn, 2 pub types)
+- `parser.blood` (326 LOC, 5 pub fn, 2 pub types)
